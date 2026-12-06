@@ -50,6 +50,7 @@ XSEC_CSV = os.path.join(HERE, "xsec", "xsec.csv")      # cross sections (also re
 XSEC_CFG = os.path.join(HERE, "xsec", "genXsec_cfg.py")
 XSEC_LOG_DIR = os.path.join(HERE, "xsec", "logs")      # cmsRun logs and file lists
 XROOTD = "root://eoscms.cern.ch/"   # cmsRun reads /eos/cms files through xrootd (much faster than the /eos mount)
+COUNT_CACHE = os.path.join(HERE, "xsec", "event_counts.json")   # events per file, so files are counted only once
 UPLOAD = False       # True: also write the table into a Google Sheet (see the block at the end)
 
 C_CM_PER_S = 2.99792458e10
@@ -62,8 +63,31 @@ def hnl_tau_s(mass, v2, majorana=True):
 
 
 def count_events(path):
+    """number of events in one file; /eos/cms files are read through xrootd (faster than the /eos mount),
+    with the /eos mount as fallback"""
+    if path.startswith("/eos/cms/"):
+        try:
+            with uproot.open(XROOTD + path + ":" + TREE) as t:
+                return t.num_entries
+        except Exception:
+            pass                                 # no xrootd in this python: use the /eos mount
     with uproot.open(path) as f:
         return f[TREE].num_entries
+
+
+def load_counts(path=COUNT_CACHE):
+    """{file: [size, n_events]} counted in earlier runs"""
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_counts(counts, path=COUNT_CACHE):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(counts, f)
 
 
 def safe_count(f):
@@ -154,10 +178,12 @@ def main():
     ap.add_argument("--xsec-files", type=int, default=20,
                     help="files per sample for the cross section (-1: all files)")
     ap.add_argument("--jobs", type=int, default=4, help="samples running cmsRun at the same time")
+    ap.add_argument("--count-jobs", type=int, default=32, help="files read at the same time to count events")
     ap.add_argument("--cmssw-dir", default="", help="CMSSW src area to set up before cmsRun (not needed after cmsenv)")
     args = ap.parse_args()
 
     xsec_list = load_xsec()
+    counts = load_counts()
     dirs = sorted(glob.glob(os.path.join(args.base_dir, SAMPLE_GLOB)))
     print(f"{len(dirs)} sample folders in {args.base_dir}")
 
@@ -178,8 +204,19 @@ def main():
         print(f"\nM={mass:g} |V|^2={v2:.3e}: {d}")
 
         files = sorted(glob.glob(os.path.join(d, "*.root")))
-        with ThreadPoolExecutor(max_workers=8) as ex:
-            results = list(ex.map(safe_count, files))
+        sizes = {f: os.path.getsize(f) for f in files}
+        new = [f for f in files if counts.get(f, [None])[0] != sizes[f]]      # not counted yet (or file changed)
+        start = time.time()
+        with ThreadPoolExecutor(max_workers=args.count_jobs) as ex:
+            for f, n, e in ex.map(safe_count, new):
+                if e is None:
+                    counts[f] = [sizes[f], n]
+        if new:
+            save_counts(counts)
+        results = [(f, counts[f][1], None) if f in counts and counts[f][0] == sizes[f]
+                   else (f, 0, "unreadable") for f in files]
+        print(f"  counted {len(new)} new files in {time.time() - start:.0f} s "
+              f"({len(files) - len(new)} from {os.path.basename(COUNT_CACHE)})")
         n_events = sum(n for _, n, e in results if e is None)
         good = [f for f, _, e in results if e is None]
         bad = [(f, e) for f, _, e in results if e is not None]
