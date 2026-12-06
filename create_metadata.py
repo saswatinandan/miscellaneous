@@ -17,10 +17,10 @@ Run on lxplus from the repository folder, after cmsenv in a CMSSW_15_0_x area
     python3 create_metadata.py                    # all samples
     python3 create_metadata.py --mass 2           # only mass 2
     python3 create_metadata.py --no-xsec          # no cmsRun: read the cross sections already in xsec/xsec.csv
-    python3 create_metadata.py --xsec-files -1 --jobs 8   # cross section from ALL files, 8 samples at a time
-Speed: the cross section is taken from the first --xsec-files files of each sample (default 20; the cross
-section is the same in every file, so more files only reduce the small statistical error), and --jobs
-samples run cmsRun at the same time (default 4).
+    python3 create_metadata.py --xsec-files -1 --xsec-max-events -1 --jobs 8   # ALL files and events, 8 samples at a time
+Speed: the cross section is taken from at most --xsec-max-events events (default 20000, statistical error
+~0.2%) of the first --xsec-files files of each sample (default 20), cmsRun reads them through xrootd, and
+--jobs samples run cmsRun at the same time (default 4).
 Logs of cmsRun: xsec/logs/<sample>.log
 """
 import argparse
@@ -31,6 +31,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
@@ -48,6 +49,7 @@ OUT_CSV = os.path.join(HERE, "hnl_samples.csv")
 XSEC_CSV = os.path.join(HERE, "xsec", "xsec.csv")      # cross sections (also read by signal_reweight_validation)
 XSEC_CFG = os.path.join(HERE, "xsec", "genXsec_cfg.py")
 XSEC_LOG_DIR = os.path.join(HERE, "xsec", "logs")      # cmsRun logs and file lists
+XROOTD = "root://eoscms.cern.ch/"   # cmsRun reads /eos/cms files through xrootd (much faster than the /eos mount)
 UPLOAD = False       # True: also write the table into a Google Sheet (see the block at the end)
 
 C_CM_PER_S = 2.99792458e10
@@ -100,7 +102,7 @@ def run_genxsec(files, tag, max_events=-1, cmssw_dir=""):
     file_list = os.path.join(XSEC_LOG_DIR, f"{tag}_files.txt")
     log_path = os.path.join(XSEC_LOG_DIR, f"{tag}.log")
     with open(file_list, "w") as f:
-        f.write("\n".join("file:" + p for p in files) + "\n")
+        f.write("\n".join(XROOTD + p if p.startswith("/eos/cms/") else "file:" + p for p in files) + "\n")
     cmd = f"cmsRun {XSEC_CFG} inputFiles_load={file_list} maxEvents={max_events}"
     if cmssw_dir:                                 # set up CMSSW first
         cmd = (f"source /cvmfs/cms.cern.ch/cmsset_default.sh && cd {cmssw_dir} && "
@@ -109,8 +111,10 @@ def run_genxsec(files, tag, max_events=-1, cmssw_dir=""):
         print("  cmsRun not found: do cmsenv first (or give --cmssw-dir); xsec left empty")
         return float("nan"), float("nan")
     print(f"  cross section: {cmd}\n  log: {log_path}")
+    start = time.time()
     with open(log_path, "w") as log:
         subprocess.run(["bash", "-c", cmd], stdout=log, stderr=subprocess.STDOUT)
+    print(f"  {tag}: cmsRun took {time.time() - start:.0f} s")
     hits = re.findall(r"final cross section = ([0-9.eE+-]+) \+- ([0-9.eE+-]+) pb", open(log_path).read())
     if not hits:
         print(f"  no cross section in {log_path}")
@@ -145,7 +149,8 @@ def main():
     ap.add_argument("--first", type=int, default=None, help="only the first N samples (for a test)")
     ap.add_argument("--mass", type=float, default=None, help="only this mass")
     ap.add_argument("--no-xsec", action="store_true", help="no cmsRun: read the cross sections from xsec/xsec.csv")
-    ap.add_argument("--xsec-max-events", type=int, default=-1, help="events per sample for the cross section")
+    ap.add_argument("--xsec-max-events", type=int, default=20000,
+                    help="events per sample for the cross section (-1: all events of the --xsec-files files)")
     ap.add_argument("--xsec-files", type=int, default=20,
                     help="files per sample for the cross section (-1: all files)")
     ap.add_argument("--jobs", type=int, default=4, help="samples running cmsRun at the same time")
