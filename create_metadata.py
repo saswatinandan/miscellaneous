@@ -17,6 +17,10 @@ Run on lxplus from the repository folder, after cmsenv in a CMSSW_15_0_x area
     python3 create_metadata.py                    # all samples
     python3 create_metadata.py --mass 2           # only mass 2
     python3 create_metadata.py --no-xsec          # no cmsRun: read the cross sections already in xsec/xsec.csv
+    python3 create_metadata.py --xsec-files -1 --jobs 8   # cross section from ALL files, 8 samples at a time
+Speed: the cross section is taken from the first --xsec-files files of each sample (default 20; the cross
+section is the same in every file, so more files only reduce the small statistical error), and --jobs
+samples run cmsRun at the same time (default 4).
 Logs of cmsRun: xsec/logs/<sample>.log
 """
 import argparse
@@ -27,7 +31,7 @@ import os
 import re
 import shutil
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pandas as pd
 import uproot
@@ -142,6 +146,9 @@ def main():
     ap.add_argument("--mass", type=float, default=None, help="only this mass")
     ap.add_argument("--no-xsec", action="store_true", help="no cmsRun: read the cross sections from xsec/xsec.csv")
     ap.add_argument("--xsec-max-events", type=int, default=-1, help="events per sample for the cross section")
+    ap.add_argument("--xsec-files", type=int, default=20,
+                    help="files per sample for the cross section (-1: all files)")
+    ap.add_argument("--jobs", type=int, default=4, help="samples running cmsRun at the same time")
     ap.add_argument("--cmssw-dir", default="", help="CMSSW src area to set up before cmsRun (not needed after cmsenv)")
     args = ap.parse_args()
 
@@ -149,7 +156,8 @@ def main():
     dirs = sorted(glob.glob(os.path.join(args.base_dir, SAMPLE_GLOB)))
     print(f"{len(dirs)} sample folders in {args.base_dir}")
 
-    rows = []
+    # 1) every sample: mass, |V|^2, events, readable files
+    rows, todo = [], []                 # todo: (row index, files, tag) of the samples that need cmsRun
     for d in dirs:
         m = NAME_PATTERN.search(os.path.basename(d))
         if not m:
@@ -173,19 +181,32 @@ def main():
         print(f"  {len(good)} files, {n_events} events" + (f", {len(bad)} unreadable files skipped" if bad else ""))
         tau = hnl_tau_s(mass, v2, MAJORANA)
 
-        # cross section: GenXSecAnalyzer on all readable files of this sample
         if args.no_xsec:
             xsec = find_xsec(xsec_list, mass, v2)
         else:
-            xsec, xsec_err = run_genxsec(good, f"M{mass:g}_V2_{v2:.3e}", args.xsec_max_events, args.cmssw_dir)
-            if not math.isnan(xsec):
-                print(f"  sigma = {xsec:.6g} +- {xsec_err:.3g} pb")
-                xsec_list = [r for r in xsec_list if not (r[0] == mass and abs(r[1] - v2) <= 0.02 * v2)]
-                xsec_list.append((mass, v2, xsec, xsec_err, len(good)))
-                save_xsec(xsec_list)                    # saved after every sample
-
+            xsec = float("nan")                            # filled in step 2
+            xsec_files = good if args.xsec_files < 0 else good[:args.xsec_files]
+            todo.append((len(rows), xsec_files, f"M{mass:g}_V2_{v2:.3e}"))
         rows.append({"mass_GeV": mass, "V2": v2, "tau_s": tau, "ctau_cm": C_CM_PER_S * tau,
                      "n_events": n_events, "xsec_pb": xsec})
+
+    # 2) cross sections: GenXSecAnalyzer, --jobs samples at the same time
+    if todo:
+        print(f"\ncross sections of {len(todo)} samples, {args.jobs} at a time")
+        with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+            futures = {ex.submit(run_genxsec, files, tag, args.xsec_max_events, args.cmssw_dir): (i, files, tag)
+                       for i, files, tag in todo}
+            for fut in as_completed(futures):              # as soon as one sample is done
+                i, files, tag = futures[fut]
+                xsec, xsec_err = fut.result()
+                mass, v2 = rows[i]["mass_GeV"], rows[i]["V2"]
+                rows[i]["xsec_pb"] = xsec
+                if math.isnan(xsec):
+                    continue
+                print(f"  {tag}: sigma = {xsec:.6g} +- {xsec_err:.3g} pb ({len(files)} files)")
+                xsec_list = [r for r in xsec_list if not (r[0] == mass and abs(r[1] - v2) <= 0.02 * v2)]
+                xsec_list.append((mass, v2, xsec, xsec_err, len(files)))
+                save_xsec(xsec_list)                    # saved after every sample
 
     if not rows:
         print("no samples")
