@@ -32,7 +32,7 @@ import re
 import shutil
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
 import pandas as pd
 import uproot
@@ -63,16 +63,22 @@ def hnl_tau_s(mass, v2, majorana=True):
 
 
 def count_events(path):
-    """number of events in one file; /eos/cms files are read through xrootd (faster than the /eos mount),
-    with the /eos mount as fallback"""
-    if path.startswith("/eos/cms/"):
-        try:
-            with uproot.open(XROOTD + path + ":" + TREE) as t:
-                return t.num_entries
-        except Exception:
-            pass                                 # no xrootd in this python: use the /eos mount
-    with uproot.open(path) as f:
-        return f[TREE].num_entries
+    """number of events in one file. ROOT (C++, comes with cmsenv) is much faster than uproot for MiniAOD,
+    whose Events tree has thousands of branches; /eos/cms files are read through xrootd."""
+    url = XROOTD + path if path.startswith("/eos/cms/") else path
+    try:
+        import ROOT
+        f = ROOT.TFile.Open(url)
+        if not f or f.IsZombie():
+            f = ROOT.TFile.Open(path)           # xrootd failed: use the /eos mount
+        if not f or f.IsZombie():
+            raise OSError(f"cannot open {path}")
+        n = int(f.Get(TREE).GetEntries())
+        f.Close()
+        return n
+    except ImportError:                          # no ROOT in this python: uproot
+        with uproot.open(path) as f:
+            return f[TREE].num_entries
 
 
 def load_counts(path=COUNT_CACHE):
@@ -94,7 +100,7 @@ def safe_count(f):
     try:
         return f, count_events(f), None
     except Exception as e:                       # unreadable or corrupted file
-        return f, 0, e
+        return f, 0, str(e)
 
 
 # ---------------- cross sections ----------------
@@ -178,7 +184,7 @@ def main():
     ap.add_argument("--xsec-files", type=int, default=20,
                     help="files per sample for the cross section (-1: all files)")
     ap.add_argument("--jobs", type=int, default=4, help="samples running cmsRun at the same time")
-    ap.add_argument("--count-jobs", type=int, default=32, help="files read at the same time to count events")
+    ap.add_argument("--count-jobs", type=int, default=16, help="files read at the same time to count events")
     ap.add_argument("--cmssw-dir", default="", help="CMSSW src area to set up before cmsRun (not needed after cmsenv)")
     args = ap.parse_args()
 
@@ -207,8 +213,8 @@ def main():
         sizes = {f: os.path.getsize(f) for f in files}
         new = [f for f in files if counts.get(f, [None])[0] != sizes[f]]      # not counted yet (or file changed)
         start = time.time()
-        with ThreadPoolExecutor(max_workers=args.count_jobs) as ex:
-            for f, n, e in ex.map(safe_count, new):
+        with ProcessPoolExecutor(max_workers=args.count_jobs) as ex:     # processes: really in parallel
+            for f, n, e in ex.map(safe_count, new, chunksize=4):
                 if e is None:
                     counts[f] = [sizes[f], n]
         if new:
