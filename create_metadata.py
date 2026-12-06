@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""
+lxplus version of create_metadata.ipynb.
+
+For every HNL MiniAOD sample folder in BASE_DIR:
+  - count the events in its files (uproot),
+  - compute |V|^2, tau and ctau from the formula
+        tau = 4.49e-12 s * (M / 1 GeV)^-5.19 / |V|^2     (times 0.5 for Majorana),
+  - compute the cross section with GenXSecAnalyzer: cmsRun xsec/genXsec_cfg.py on all readable files,
+and write the table to hnl_samples.csv. The cross sections are also saved in xsec/xsec.csv
+(read by signal_reweight_validation.ipynb), after every sample.
+
+Run on lxplus from the repository folder, after cmsenv in a CMSSW_15_0_x area
+(cmsenv gives cmsRun, and python3 with uproot and pandas):
+    cd <your CMSSW_15_0_x>/src && cmsenv && cd -
+    python3 create_metadata.py --first 1          # test on the first sample
+    python3 create_metadata.py                    # all samples
+    python3 create_metadata.py --mass 2           # only mass 2
+    python3 create_metadata.py --no-xsec          # no cmsRun: read the cross sections already in xsec/xsec.csv
+Logs of cmsRun: xsec/logs/<sample>.log
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+import pandas as pd
+import uproot
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+BASE_DIR = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"   # folder with the sample folders
+SAMPLE_GLOB = "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
+TREE = "Events"
+V_IS_V2 = False      # False: the number after "_V" in the folder name is |V|, True: it is already |V|^2
+MAJORANA = True      # True: multiply the Dirac lifetime by 0.5 (check the convention of your model)
+MASS_ACROSS = False  # True: masses along the top row, quantities down the first column; False: one row per sample
+OUT_CSV = os.path.join(HERE, "hnl_samples.csv")
+XSEC_CSV = os.path.join(HERE, "xsec", "xsec.csv")      # cross sections (also read by signal_reweight_validation)
+XSEC_CFG = os.path.join(HERE, "xsec", "genXsec_cfg.py")
+XSEC_LOG_DIR = os.path.join(HERE, "xsec", "logs")      # cmsRun logs and file lists
+UPLOAD = False       # True: also write the table into a Google Sheet (see the block at the end)
+
+C_CM_PER_S = 2.99792458e10
+NAME_PATTERN = re.compile(r"_M(?P<m>[0-9.]+)_V(?P<v>[0-9.eE+-]+?)_mu_")
+
+
+def hnl_tau_s(mass, v2, majorana=True):
+    tau = 4.49e-12 * mass ** -5.19 / v2          # seconds, Dirac
+    return 0.5 * tau if majorana else tau
+
+
+def count_events(path):
+    with uproot.open(path) as f:
+        return f[TREE].num_entries
+
+
+def safe_count(f):
+    try:
+        return f, count_events(f), None
+    except Exception as e:                       # unreadable or corrupted file
+        return f, 0, e
+
+
+# ---------------- cross sections ----------------
+def load_xsec(path=XSEC_CSV):
+    """[(mass, v2, xsec_pb, err_pb, n_files)] already in XSEC_CSV, empty list if the file does not exist yet"""
+    if not os.path.isfile(path):
+        return []
+    x = pd.read_csv(path)
+    return [tuple(r) for r in x[["mass", "v2", "xsec_pb", "xsec_err_pb", "n_files"]].itertuples(index=False)]
+
+
+def find_xsec(xsec_list, mass, v2):
+    """cross section of the sample with this mass and |V|^2 (2% tolerance: |V| in folder names is rounded)"""
+    for m, v, x, *_ in xsec_list:
+        if m == mass and abs(v - v2) <= 0.02 * v2:
+            return x
+    return float("nan")
+
+
+def save_xsec(xsec_list, path=XSEC_CSV):
+    """write all known cross sections (one row per sample) to XSEC_CSV"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    pd.DataFrame(sorted(xsec_list), columns=["mass", "v2", "xsec_pb", "xsec_err_pb", "n_files"]).to_csv(path, index=False)
+
+
+def run_genxsec(files, tag, max_events=-1, cmssw_dir=""):
+    """cmsRun genXsec_cfg.py on these files; returns (xsec_pb, err_pb) or (nan, nan)"""
+    os.makedirs(XSEC_LOG_DIR, exist_ok=True)
+    file_list = os.path.join(XSEC_LOG_DIR, f"{tag}_files.txt")
+    log_path = os.path.join(XSEC_LOG_DIR, f"{tag}.log")
+    with open(file_list, "w") as f:
+        f.write("\n".join("file:" + p for p in files) + "\n")
+    cmd = f"cmsRun {XSEC_CFG} inputFiles_load={file_list} maxEvents={max_events}"
+    if cmssw_dir:                                 # set up CMSSW first
+        cmd = (f"source /cvmfs/cms.cern.ch/cmsset_default.sh && cd {cmssw_dir} && "
+               f"eval $(scramv1 runtime -sh) && cd {os.getcwd()} && {cmd}")
+    elif shutil.which("cmsRun") is None:
+        print("  cmsRun not found: do cmsenv first (or give --cmssw-dir); xsec left empty")
+        return float("nan"), float("nan")
+    print(f"  cross section: {cmd}\n  log: {log_path}")
+    with open(log_path, "w") as log:
+        subprocess.run(["bash", "-c", cmd], stdout=log, stderr=subprocess.STDOUT)
+    hits = re.findall(r"final cross section = ([0-9.eE+-]+) \+- ([0-9.eE+-]+) pb", open(log_path).read())
+    if not hits:
+        print(f"  no cross section in {log_path}")
+        return float("nan"), float("nan")
+    return float(hits[-1][0]), float(hits[-1][1])
+
+
+# ---------------- table ----------------
+def make_table(df):
+    if MASS_ACROSS:
+        dup = df["mass_GeV"].duplicated(keep=False).any()       # several V2 for the same mass?
+        labels = [f"M={r.mass_GeV:g}, V2={r.V2:.3g}" if dup else f"M={r.mass_GeV:g}" for r in df.itertuples()]
+        quantities = ["ctau_cm", "V2", "tau_s", "n_events", "xsec_pb"]
+        table = {"quantity": quantities}
+        for lab, r in zip(labels, df.itertuples()):
+            table[lab] = [getattr(r, q) for q in quantities]
+        return pd.DataFrame(table, dtype=object)                 # object keeps the event counts as integers
+    rows_out = []
+    for mass, g in df.groupby("mass_GeV"):
+        rows_out.append({"mass_GeV": f"{mass:g}", "V2": "", "ctau_cm": "", "tau_s": "",
+                         "n_events": int(g["n_events"].sum()), "xsec_pb": ""})
+        for r in g.itertuples():
+            rows_out.append({"mass_GeV": "", "V2": f"{r.V2:.3e}", "ctau_cm": f"{r.ctau_cm:.4g}",
+                             "tau_s": f"{r.tau_s:.3e}", "n_events": r.n_events,
+                             "xsec_pb": "" if pd.isna(r.xsec_pb) else f"{r.xsec_pb:.4g}"})
+    return pd.DataFrame(rows_out, dtype=object)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base-dir", default=BASE_DIR)
+    ap.add_argument("--first", type=int, default=None, help="only the first N samples (for a test)")
+    ap.add_argument("--mass", type=float, default=None, help="only this mass")
+    ap.add_argument("--no-xsec", action="store_true", help="no cmsRun: read the cross sections from xsec/xsec.csv")
+    ap.add_argument("--xsec-max-events", type=int, default=-1, help="events per sample for the cross section")
+    ap.add_argument("--cmssw-dir", default="", help="CMSSW src area to set up before cmsRun (not needed after cmsenv)")
+    args = ap.parse_args()
+
+    xsec_list = load_xsec()
+    dirs = sorted(glob.glob(os.path.join(args.base_dir, SAMPLE_GLOB)))
+    print(f"{len(dirs)} sample folders in {args.base_dir}")
+
+    rows = []
+    for d in dirs:
+        m = NAME_PATTERN.search(os.path.basename(d))
+        if not m:
+            print("cannot read mass/V from", d)
+            continue
+        mass = float(m["m"])
+        if args.mass is not None and mass != args.mass:
+            continue
+        if args.first is not None and len(rows) >= args.first:
+            break
+        v = float(m["v"])
+        v2 = v if V_IS_V2 else v ** 2
+        print(f"\nM={mass:g} |V|^2={v2:.3e}: {d}")
+
+        files = sorted(glob.glob(os.path.join(d, "*.root")))
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            results = list(ex.map(safe_count, files))
+        n_events = sum(n for _, n, e in results if e is None)
+        good = [f for f, _, e in results if e is None]
+        bad = [(f, e) for f, _, e in results if e is not None]
+        print(f"  {len(good)} files, {n_events} events" + (f", {len(bad)} unreadable files skipped" if bad else ""))
+        tau = hnl_tau_s(mass, v2, MAJORANA)
+
+        # cross section: GenXSecAnalyzer on all readable files of this sample
+        if args.no_xsec:
+            xsec = find_xsec(xsec_list, mass, v2)
+        else:
+            xsec, xsec_err = run_genxsec(good, f"M{mass:g}_V2_{v2:.3e}", args.xsec_max_events, args.cmssw_dir)
+            if not math.isnan(xsec):
+                print(f"  sigma = {xsec:.6g} +- {xsec_err:.3g} pb")
+                xsec_list = [r for r in xsec_list if not (r[0] == mass and abs(r[1] - v2) <= 0.02 * v2)]
+                xsec_list.append((mass, v2, xsec, xsec_err, len(good)))
+                save_xsec(xsec_list)                    # saved after every sample
+
+        rows.append({"mass_GeV": mass, "V2": v2, "tau_s": tau, "ctau_cm": C_CM_PER_S * tau,
+                     "n_events": n_events, "xsec_pb": xsec})
+
+    if not rows:
+        print("no samples")
+        return
+    df = pd.DataFrame(rows).sort_values(["mass_GeV", "V2"]).reset_index(drop=True)
+    out = make_table(df)
+    out.to_csv(OUT_CSV, index=False)
+    print()
+    print(out.to_string(index=False))
+    print("written:", OUT_CSV)
+    if not args.no_xsec:
+        print("cross sections:", XSEC_CSV)
+
+    # ---------------- optional: upload to a Google Sheet ----------------
+    # Simplest alternative: in Google Sheets use File > Import > Upload and pick the CSV.
+    if UPLOAD:
+        import gspread
+        gc = gspread.service_account(filename="service_account.json")   # key of a Google service account
+        ws = gc.open("HNL samples").sheet1          # the sheet must be shared with the service-account e-mail
+        ws.clear()
+        values = [out.columns.tolist()] + json.loads(out.to_json(orient="values"))
+        ws.update(range_name="A1", values=values)
+        print("uploaded to the Google Sheet")
+
+
+if __name__ == "__main__":
+    main()
