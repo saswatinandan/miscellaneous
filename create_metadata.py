@@ -46,6 +46,7 @@ V_IS_V2 = False      # False: the number after "_V" in the folder name is |V|, T
 MAJORANA = True      # True: multiply the Dirac lifetime by 0.5 (check the convention of your model)
 MASS_ACROSS = False  # True: masses along the top row, quantities down the first column; False: one row per sample
 OUT_CSV = os.path.join(HERE, "hnl_samples.csv")
+COUPLING_CSV = os.path.join(HERE, "coupling_table.csv")   # same layout as the coupling table in Google Sheets
 XSEC_CSV = os.path.join(HERE, "xsec", "xsec.csv")      # cross sections (also read by signal_reweight_validation)
 XSEC_CFG = os.path.join(HERE, "xsec", "genXsec_cfg.py")
 XSEC_LOG_DIR = os.path.join(HERE, "xsec", "logs")      # cmsRun logs and file lists
@@ -54,6 +55,7 @@ COUNT_CACHE = os.path.join(HERE, "xsec", "event_counts.json")   # events per fil
 UPLOAD = False       # True: also write the table into a Google Sheet (see the block at the end)
 
 C_CM_PER_S = 2.99792458e10
+M_W = 80.385                                  # GeV
 NAME_PATTERN = re.compile(r"_M(?P<m>[0-9.]+)_V(?P<v>[0-9.eE+-]+?)_mu_")
 
 
@@ -153,6 +155,23 @@ def run_genxsec(files, tag, max_events=-1, cmssw_dir=""):
 
 
 # ---------------- table ----------------
+def coupling_table(df):
+    """Rows as in the Google Sheet coupling table: mass (once per mass), mean displacement <d> = betagamma * ctau
+    with betagamma = (m_W^2 - m^2) / (2 m m_W), ctau, Majorana |V|^2, Dirac |V|^2 (= 2 x Majorana for the same
+    ctau), V_mu, number of events, cross section. Two header lines like the sheet."""
+    header = [["Mass [GeV]", "<d> = βγcτ [cm]", "cτ [cm]", "Majorana", "", "Dirac", "", "", "# of events", "xsection [pb]"],
+              ["", "", "", "", "|V|^2", "", "|V|^2", "V_mu", "", ""]]
+    rows = []
+    for mass, g in df.groupby("mass_GeV"):
+        betagamma = (M_W ** 2 - mass ** 2) / (2 * mass * M_W)
+        for k, r in enumerate(g.sort_values("V2", ascending=False).itertuples()):   # short to long lifetime
+            v2_majorana = r.V2 if MAJORANA else 0.5 * r.V2
+            rows.append([f"{mass:g}" if k == 0 else "", f"{betagamma * r.ctau_cm:.2f}", f"{r.ctau_cm:.2f}",
+                         "✅", f"{v2_majorana:.2E}", "❌", f"{2 * v2_majorana:.2E}", "TRUE", r.n_events,
+                         "" if pd.isna(r.xsec_pb) else f"{r.xsec_pb:.4g}"])
+    return pd.DataFrame(header + rows)
+
+
 def make_table(df):
     if MASS_ACROSS:
         dup = df["mass_GeV"].duplicated(keep=False).any()       # several V2 for the same mass?
@@ -264,9 +283,11 @@ def main():
     df = pd.DataFrame(rows).sort_values(["mass_GeV", "V2"]).reset_index(drop=True)
     out = make_table(df)
     out.to_csv(OUT_CSV, index=False)
+    coupling_table(df).to_csv(COUPLING_CSV, index=False, header=False)
     print()
     print(out.to_string(index=False))
     print("written:", OUT_CSV)
+    print("written:", COUPLING_CSV, "(Google Sheets: File > Import > Upload)")
     if not args.no_xsec:
         print("cross sections:", XSEC_CSV)
 
