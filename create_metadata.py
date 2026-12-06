@@ -251,7 +251,9 @@ def main():
                 rows[i]["xsec_pb"] = xsec
                 if math.isnan(xsec):
                     continue
-                print(f"  {tag}: sigma = {xsec:.6g} +- {xsec_err:.3g} pb ({len(files)} files)")
+                rel = xsec_err / xsec if xsec else float("nan")
+                print(f"  {tag}: sigma = {xsec:.6g} +- {xsec_err:.3g} pb (relative error {rel:.2%}, "
+                      f"{len(files)} files)" + ("   <-- above 1%: use more events" if rel > 0.01 else ""))
                 xsec_list = [r for r in xsec_list if not (r[0] == mass and abs(r[1] - v2) <= 0.02 * v2)]
                 xsec_list.append((mass, v2, xsec, xsec_err, len(files)))
                 save_xsec(xsec_list)                    # saved after every sample
