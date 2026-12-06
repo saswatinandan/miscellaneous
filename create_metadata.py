@@ -20,7 +20,7 @@ Run on lxplus from the repository folder, after cmsenv in a CMSSW_15_0_x area
     python3 create_metadata.py --xsec-files -1 --xsec-max-events -1 --jobs 8   # ALL files and events, 8 samples at a time
 Speed: the cross section is taken from at most --xsec-max-events events (default 20000, statistical error
 ~0.2%) of the first --xsec-files files of each sample (default 20), cmsRun reads them through xrootd, and
---jobs samples run cmsRun at the same time (default 4).
+--jobs samples run cmsRun at the same time (default 10).
 Logs of cmsRun: xsec/logs/<sample>.log
 """
 import argparse
@@ -183,7 +183,7 @@ def main():
                     help="events per sample for the cross section (-1: all events of the --xsec-files files)")
     ap.add_argument("--xsec-files", type=int, default=20,
                     help="files per sample for the cross section (-1: all files)")
-    ap.add_argument("--jobs", type=int, default=4, help="samples running cmsRun at the same time")
+    ap.add_argument("--jobs", type=int, default=10, help="samples running cmsRun at the same time")
     ap.add_argument("--count-jobs", type=int, default=16, help="files read at the same time to count events")
     ap.add_argument("--cmssw-dir", default="", help="CMSSW src area to set up before cmsRun (not needed after cmsenv)")
     args = ap.parse_args()
