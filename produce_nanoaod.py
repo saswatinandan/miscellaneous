@@ -307,6 +307,8 @@ def find_proxy(path):
 def submit_background(datasets, args):
     """Write one HTCondor cluster per dataset (one job per MiniAOD file) and submit it."""
     cmssw = args.cmssw_dir or os.environ.get("CMSSW_BASE")
+    if cmssw:
+        cmssw = os.path.abspath(cmssw)                                 # jobs run elsewhere: a relative path would break
     if not cmssw:
         sys.exit("CMSSW area unknown: do cmsenv first, or give --cmssw-dir")
     proxy = find_proxy(args.proxy)
