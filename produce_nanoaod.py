@@ -10,6 +10,7 @@ Run it from a shell where cmsenv has been done (CMSSW 15_0_x, el8), so that cmsD
     python3 make_nanoaod.py --first 1 --dry-run     # only print the commands for the first sample
     python3 make_nanoaod.py --first 1               # run one sample as a test
     python3 make_nanoaod.py                         # all samples (a sample that already has its output is skipped)
+    python3 make_nanoaod.py --sig-max-events 5000   # at most 5000 events per signal sample
 
 Background (input taken from DAS, read with xrootd; needs a grid proxy: voms-proxy-init -voms cms -rfc -valid 192:00):
     python3 produce_nanoaod.py --das /WtoMuNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3/MINIAODSIM --das-files 5
@@ -31,7 +32,6 @@ import sys
 IN_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"
 SAMPLE_GLOB = "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
 NANO_TAG = "NanoAOD"          # what replaces "MiniAODv6" in the directory and file names
-N_EVENTS = 2000
 TMP_OUT = "nano.root"         # temporary output in the work directory; copied to EOS when cmsRun has finished
 CFG = "nano_cfg.py"
 BKG_OUT_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD/Bkg"
@@ -271,7 +271,10 @@ def main():
     ap.add_argument("--das-list", default=None, help="text file with one DAS dataset per line (# = comment)")
     ap.add_argument("--only", default=None, help="keep only datasets whose name contains this text (e.g. QCD, TTto, Wto)")
     ap.add_argument("--das-files", type=int, default=5, help="files per background dataset (-1 = all)")
-    ap.add_argument("--max-events", type=int, default=-1, help="events per background file (-1 = all)")
+    ap.add_argument("--max-events", "--bkg-max-events", dest="max_events", type=int, default=-1,
+                    help="events per background file (-1 = all)")
+    ap.add_argument("--sig-max-events", type=int, default=-1,
+                    help="events per signal sample, over its input files together (-1 = all)")
     ap.add_argument("--bkg-out-base", default=BKG_OUT_BASE, help="output base for background")
     args = ap.parse_args()
 
@@ -323,7 +326,7 @@ def main():
         '''
         work = os.path.abspath(os.path.join(args.work_dir, sample))
         try:
-            if produce(cms_driver([f"file:{f}" for f in in_file], -1), work, out_dir, final, args):
+            if produce(cms_driver([f"file:{f}" for f in in_file], args.sig_max_events), work, out_dir, final, args):
                 done.append(sample)
         except (subprocess.CalledProcessError, OSError) as e:
             print(f"  FAILED: {e}  (see {work}/cmsRun.log)")
