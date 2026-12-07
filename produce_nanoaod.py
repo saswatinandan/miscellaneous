@@ -17,6 +17,9 @@ Background (input taken from DAS, read with xrootd; needs a grid proxy: voms-pro
     python3 produce_nanoaod.py --bkg --das-files 5 --max-events 20000     # all datasets in bkg_datasets.txt
     python3 produce_nanoaod.py --bkg --only QCD                          # only datasets whose name contains QCD
     python3 produce_nanoaod.py --das-list my_list.txt                    # another list
+  On HTCondor (one job per file, one cluster per dataset; outputs that already exist are not resubmitted):
+    python3 produce_nanoaod.py --bkg --condor --das-files 20 --bkg-max-events -1
+    python3 produce_nanoaod.py --bkg --condor --no-submit   # only write condor_bkg/*.sub, submit them yourself
   One cmsRun per MiniAOD file; output in BKG_OUT_BASE/<primary dataset>_NanoAOD/<file>_NanoAOD.root.
   A NANOAODSIM name is accepted: its MiniAOD parent dataset is taken from DAS automatically.
 Only the standard library is needed.
@@ -36,6 +39,7 @@ TMP_OUT = "nano.root"         # temporary output in the work directory; copied t
 CFG = "nano_cfg.py"
 BKG_OUT_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD/Bkg"
 XROOTD = "root://cms-xrd-global.cern.ch/"   # redirector used to read DAS files
+EOS_XROOTD = "root://eoscms.cern.ch/"       # used by batch jobs to write the output to /eos/cms/...
 BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_datasets.txt")  # used by --bkg
 
 # Appended to nano_cfg.py after cmsDriver.py has written it (before cmsRun):
@@ -212,12 +216,128 @@ def produce(driver, work, out_dir, final, args):
         return False
     run(["cmsRun", CFG], work, os.path.join(work, "cmsRun.log"))
     tmp = os.path.join(work, TMP_OUT)
-    os.makedirs(out_dir, exist_ok=True)
-    shutil.copy(tmp, final + ".part")                                            # copy, then rename: no half-written file
-    os.rename(final + ".part", final)
+    if getattr(args, "job_out", None):                                          # batch job: write to EOS with xrdcp
+        run(["xrdcp", "-f", "--nopbar", tmp, EOS_XROOTD + final], work)
+    else:
+        os.makedirs(out_dir, exist_ok=True)
+        shutil.copy(tmp, final + ".part")                                        # copy, then rename: no half-written file
+        os.rename(final + ".part", final)
     os.remove(tmp)
     print("  done")
     return True
+
+
+JOB_SH = """#!/bin/bash
+# one background file: MiniAOD -> NanoAOD; arguments: <LFN> <output path on /eos>
+set -e
+echo "host: $(hostname)  os: $(cat /etc/redhat-release)  start: $(date)"
+source /cvmfs/cms.cern.ch/cmsset_default.sh
+cd {cmssw}/src && eval $(scramv1 runtime -sh) && cd - > /dev/null
+python3 {script} --job-lfn "$1" --job-out "$2" --bkg-max-events {max_events}
+echo "end: $(date)"
+"""
+
+SUB = """universe              = vanilla
+executable            = {job_sh}
+arguments             = $(lfn) $(final)
+output                = {logs}/$(ClusterId).$(ProcId).out
+error                 = {logs}/$(ClusterId).$(ProcId).err
+log                   = {logs}/$(ClusterId).log
+should_transfer_files = YES
+when_to_transfer_output = ON_EXIT
+transfer_output_files = ""
+use_x509userproxy     = true
+x509userproxy         = {proxy}
+request_cpus          = 5
++JobFlavour           = "{flavour}"
+MY.WantOS             = "el8"
+queue lfn, final from {jobs}
+"""
+
+
+def find_proxy(path):
+    """Grid proxy to give to the jobs: --proxy, else $X509_USER_PROXY, else /tmp/x509up_u<uid>."""
+    path = path or os.environ.get("X509_USER_PROXY") or f"/tmp/x509up_u{os.getuid()}"
+    if not os.path.exists(path):
+        sys.exit(f"no grid proxy at {path}: run  voms-proxy-init -voms cms -rfc -valid 192:00")
+    return path
+
+
+def submit_background(datasets, args):
+    """Write one HTCondor cluster per dataset (one job per MiniAOD file) and submit it."""
+    cmssw = args.cmssw_dir or os.environ.get("CMSSW_BASE")
+    if not cmssw:
+        sys.exit("CMSSW area unknown: do cmsenv first, or give --cmssw-dir")
+    proxy = find_proxy(args.proxy)
+    # the proxy is copied to ~/private (readable only by you); jobs read it from there
+    private = os.path.expanduser("~/private")
+    os.makedirs(private, exist_ok=True)
+    proxy_copy = os.path.join(private, "x509up_produce_nanoaod")
+    shutil.copy(proxy, proxy_copy)
+    os.chmod(proxy_copy, 0o600)
+
+    sub_dir = os.path.abspath(args.submit_dir)
+    logs = os.path.join(sub_dir, "logs")
+    os.makedirs(logs, exist_ok=True)
+    job_sh = os.path.join(sub_dir, "job.sh")
+    with open(job_sh, "w") as f:
+        f.write(JOB_SH.format(cmssw=cmssw, script=os.path.abspath(__file__), max_events=args.max_events))
+    os.chmod(job_sh, 0o755)
+
+    submit = shutil.which("condor_submit")
+    to_submit = []
+    for ds in datasets:
+        ds = mini_dataset(ds)
+        primary = ds.strip("/").split("/")[0]
+        out_dir = os.path.join(args.bkg_out_base.rstrip("/"), f"{primary}_{NANO_TAG}")
+        try:
+            lfns = das_files(ds, args.das_files)
+        except RuntimeError as e:
+            print(f"FAILED: {e}")
+            continue
+        jobs = []
+        for lfn in lfns:
+            final = os.path.join(out_dir, os.path.basename(lfn)[:-5] + f"_{NANO_TAG}.root")
+            if os.path.exists(final):
+                continue                                                  # already done
+            jobs.append(f"{lfn} {final}")
+        print(f"\n{ds}\n  {len(lfns)} file(s) in DAS, {len(jobs)} job(s) to submit -> {out_dir}")
+        if not jobs:
+            continue
+        if not args.dry_run:
+            os.makedirs(out_dir, exist_ok=True)
+        jobs_txt = os.path.join(sub_dir, f"{primary}.jobs")
+        sub = os.path.join(sub_dir, f"{primary}.sub")
+        with open(jobs_txt, "w") as f:
+            f.write("\n".join(jobs) + "\n")
+        with open(sub, "w") as f:
+            f.write(SUB.format(job_sh=job_sh, logs=logs, proxy=proxy_copy, flavour=args.job_flavour, jobs=jobs_txt))
+        to_submit.append(sub)
+
+    print(f"\n{len(to_submit)} submit file(s) in {sub_dir}")
+    for sub in to_submit:
+        if args.dry_run or args.no_submit or not submit:
+            print(f"  condor_submit {sub}")
+        else:
+            run([submit, sub], sub_dir)
+    if to_submit and not submit and not (args.dry_run or args.no_submit):
+        print("condor_submit not found here (inside cmssw-el8?): leave the container and run the lines above")
+    print(f"check with: condor_q      logs in {logs}")
+
+
+def run_job(args):
+    """Inside a batch job: one LFN -> one output on EOS (work directory = the job's scratch area)."""
+    final = args.job_out
+    work = os.path.join(os.getcwd(), "work")
+    try:
+        produce(cms_driver([XROOTD + args.job_lfn], args.max_events), work, os.path.dirname(final), final, args)
+    except (subprocess.CalledProcessError, OSError) as e:
+        # the scratch area is not copied back: show the end of the cmsRun log in the job's .out file
+        log = os.path.join(work, "cmsRun.log")
+        if os.path.exists(log):
+            with open(log) as f:
+                print("---- last 40 lines of cmsRun.log ----\n" + "".join(f.readlines()[-40:]))
+        sys.exit(f"FAILED: {e}")
 
 
 def run_background(datasets, args):
@@ -276,7 +396,20 @@ def main():
     ap.add_argument("--sig-max-events", type=int, default=-1,
                     help="events per signal sample, over its input files together (-1 = all)")
     ap.add_argument("--bkg-out-base", default=BKG_OUT_BASE, help="output base for background")
+    ap.add_argument("--condor", action="store_true", help="background: submit one HTCondor job per file instead of running here")
+    ap.add_argument("--no-submit", action="store_true", help="with --condor: only write the submit files")
+    ap.add_argument("--submit-dir", default="condor_bkg", help="with --condor: submit files, job list and logs")
+    ap.add_argument("--job-flavour", default="workday",
+                    help="with --condor: espresso 20m, microcentury 1h, longlunch 2h, workday 8h, tomorrow 1d")
+    ap.add_argument("--cmssw-dir", default=None, help="with --condor: CMSSW area (default: $CMSSW_BASE)")
+    ap.add_argument("--proxy", default=None, help="with --condor: grid proxy file (default: $X509_USER_PROXY or /tmp/x509up_u<uid>)")
+    ap.add_argument("--job-lfn", help=argparse.SUPPRESS)       # used inside a batch job
+    ap.add_argument("--job-out", help=argparse.SUPPRESS)
     args = ap.parse_args()
+
+    if args.job_lfn:                                      # running inside a batch job
+        run_job(args)
+        return
 
     datasets = list(args.das)
     lists = ([BKG_LIST] if args.bkg else []) + ([args.das_list] if args.das_list else [])
@@ -288,7 +421,10 @@ def main():
         if not datasets:
             sys.exit(f"no dataset contains '{args.only}'")
     if datasets:                                          # background mode: signal part is not run
-        run_background(datasets, args)
+        if args.condor:
+            submit_background(datasets, args)
+        else:
+            run_background(datasets, args)
         return
 
     in_base = args.in_base.rstrip("/")
