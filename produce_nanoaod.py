@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""
+For every sample directory in IN_BASE (Results/MiniAOD/NLO/...) take ONE MiniAOD file, make the NanoAOD
+config with cmsDriver.py (your options), run it with cmsRun and put the result in the NanoAOD tree:
+
+  .../Results/MiniAOD/NLO/<sample>_MiniAODv6/<file>.root
+  .../Results/NanoAOD/NLO/<sample>_NanoAOD/<file with MiniAODv6 replaced by NanoAOD>.root
+
+Run it from a shell where cmsenv has been done (CMSSW 15_0_x, el8), so that cmsDriver.py and cmsRun exist.
+    python3 make_nanoaod.py --first 1 --dry-run     # only print the commands for the first sample
+    python3 make_nanoaod.py --first 1               # run one sample as a test
+    python3 make_nanoaod.py                         # all samples (a sample that already has its output is skipped)
+
+Background (input taken from DAS, read with xrootd; needs a grid proxy: voms-proxy-init -voms cms -rfc -valid 192:00):
+    python3 produce_nanoaod.py --das /WtoMuNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3/MINIAODSIM --das-files 5
+    python3 produce_nanoaod.py --bkg --das-files 5 --max-events 20000     # all datasets in bkg_datasets.txt
+    python3 produce_nanoaod.py --bkg --only QCD                          # only datasets whose name contains QCD
+    python3 produce_nanoaod.py --das-list my_list.txt                    # another list
+  One cmsRun per MiniAOD file; output in BKG_OUT_BASE/<primary dataset>_NanoAOD/<file>_NanoAOD.root.
+  A NANOAODSIM name is accepted: its MiniAOD parent dataset is taken from DAS automatically.
+Only the standard library is needed.
+"""
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+IN_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"
+SAMPLE_GLOB = "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
+NANO_TAG = "NanoAOD"          # what replaces "MiniAODv6" in the directory and file names
+N_EVENTS = 2000
+TMP_OUT = "nano.root"         # temporary output in the work directory; copied to EOS when cmsRun has finished
+CFG = "nano_cfg.py"
+BKG_OUT_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD/Bkg"
+XROOTD = "root://cms-xrd-global.cern.ch/"   # redirector used to read DAS files
+BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_datasets.txt")  # used by --bkg
+
+# Appended to nano_cfg.py after cmsDriver.py has written it (before cmsRun):
+#  1) Muon_mediumId = Medium ID WITHOUT the valid-hit-fraction (> 0.8) and global chi2/ndof (< 3) cuts
+#     (isMediumMuon in DataFormats/MuonReco/src/MuonSelectors.cc minus those two; it never had dxy/dz cuts)
+#  2) new table DSAMuon from the displacedStandAloneMuons collection (present in the Run 3 MiniAOD)
+#  3) (disabled for now) new table CaloJet from slimmedCaloJets (calorimeter-only AK4 jets)
+#  4) GenPart_vx/vy/vz: production vertex of the gen particles
+EXTRA_CFG = '''
+# ---------------- added by produce_nanoaod.py ----------------
+from PhysicsTools.NanoAOD.common_cff import Var
+
+# 1) relaxed Medium ID, same branch name Muon_mediumId
+process.muonTable.variables.mediumId = Var(
+    "passed('CutBasedIdLoose') && ((isGlobalMuon() && combinedQuality().chi2LocalPosition < 12"
+    " && combinedQuality().trkKink < 20 && segmentCompatibility() > 0.303) || segmentCompatibility() > 0.451)",
+    bool, doc="RELAXED medium ID: no validFraction > 0.8, no global chi2 < 3")
+
+# 2) displaced standalone muons
+process.dsaMuonTable = cms.EDProducer("SimpleTrackFlatTableProducer",
+    src = cms.InputTag("displacedStandAloneMuons"),
+    cut = cms.string(""),
+    name = cms.string("DSAMuon"),
+    doc = cms.string("displaced standalone muon tracks"),
+    singleton = cms.bool(False),
+    extension = cms.bool(False),
+    variables = cms.PSet(
+        pt       = Var("pt", float, doc="pt"),
+        ptErr    = Var("ptError", float, doc="pt error"),
+        eta      = Var("eta", float, doc="eta"),
+        phi      = Var("phi", float, doc="phi"),
+        charge   = Var("charge", int, doc="charge"),
+        dxy      = Var("dxy", float, doc="dxy w.r.t. (0,0,0)"),
+        dz       = Var("dz", float, doc="dz w.r.t. (0,0,0)"),
+        vx       = Var("vx", float, doc="reference point x"),
+        vy       = Var("vy", float, doc="reference point y"),
+        vz       = Var("vz", float, doc="reference point z"),
+        chi2     = Var("chi2", float, doc="chi2"),
+        ndof     = Var("ndof", float, doc="ndof"),
+        normChi2 = Var("normalizedChi2", float, doc="chi2/ndof"),
+        nValidMuonHits = Var("hitPattern().numberOfValidMuonHits()", int, doc="valid muon-chamber hits"),
+        nValidDTHits   = Var("hitPattern().numberOfValidMuonDTHits()", int, doc="valid DT hits"),
+        nValidCSCHits  = Var("hitPattern().numberOfValidMuonCSCHits()", int, doc="valid CSC hits"),
+        nStations      = Var("hitPattern().muonStationsWithValidHits()", int, doc="muon stations with valid hits"),
+    ),
+)
+process.dsaMuonTask = cms.Task(process.dsaMuonTable)
+process.schedule.associate(process.dsaMuonTask)
+
+# 3) calo jets (calorimeter towers only, no tracks) -- DISABLED for now: remove the "# " at the start of the lines below to switch it on again
+# process.caloJetTable = cms.EDProducer("SimpleCandidateFlatTableProducer",
+#     src = cms.InputTag("slimmedCaloJets"),
+#     cut = cms.string("pt > 15"),
+#     name = cms.string("CaloJet"),
+#     doc = cms.string("AK4 calo jets (calorimeter towers only, no tracks)"),
+#     singleton = cms.bool(False),
+#     extension = cms.bool(False),
+#     lazyEval = cms.untracked.bool(True),
+#     variables = cms.PSet(
+#         pt      = Var("pt", float, doc="pt"),
+#         eta     = Var("eta", float, doc="eta"),
+#         phi     = Var("phi", float, doc="phi"),
+#         mass    = Var("mass", float, doc="mass"),
+#         emFrac  = Var("emEnergyFraction()", float, doc="electromagnetic energy fraction"),
+#         hadFrac = Var("energyFractionHadronic()", float, doc="hadronic energy fraction"),
+#         maxEEm  = Var("maxEInEmTowers()", float, doc="max energy in an EM tower"),
+#         maxEHad = Var("maxEInHadTowers()", float, doc="max energy in a hadronic tower"),
+#         n60     = Var("n60()", int, doc="number of towers with 60% of the energy"),
+#         n90     = Var("n90()", int, doc="number of towers with 90% of the energy"),
+#         area    = Var("towersArea()", float, doc="area of the towers"),
+#     ),
+# )
+# for _v in process.caloJetTable.variables.parameterNames_():          # evaluate on the real CaloJet type
+#     getattr(process.caloJetTable.variables, _v).lazyEval = cms.untracked.bool(True)
+# process.caloJetTask = cms.Task(process.caloJetTable)
+# process.schedule.associate(process.caloJetTask)
+
+# 4) production vertex of gen particles (GenPart_vx/vy/vz); the HNL decay point = vertex of its daughters
+process.genParticleTable.variables.vx = Var("vx", float, doc="gen particle production vertex x [cm]", precision=14)
+process.genParticleTable.variables.vy = Var("vy", float, doc="gen particle production vertex y [cm]", precision=14)
+process.genParticleTable.variables.vz = Var("vz", float, doc="gen particle production vertex z [cm]", precision=14)
+# --------------------------------------------------------------
+'''
+
+
+def add_extra(cfg_path):
+    """Append EXTRA_CFG to the cmsDriver config (once)."""
+    with open(cfg_path) as f:
+        text = f.read()
+    if "added by produce_nanoaod.py" in text:
+        return
+    with open(cfg_path, "a") as f:
+        f.write(EXTRA_CFG)
+    print(f"  added relaxed mediumId + DSAMuon table + GenPart vertex to {cfg_path}")
+
+
+def to_nano(name):
+    """Replace MiniAODv6 by NanoAOD in a directory or file name."""
+    new = re.sub("MiniAODv6", NANO_TAG, name, flags=re.IGNORECASE)
+    if new == name:                                   # the name has no MiniAODv6: add the tag instead
+        new = name[:-5] + f"_{NANO_TAG}.root" if name.endswith(".root") else f"{name}_{NANO_TAG}"
+    return new
+
+
+def run(cmd, cwd, log_path=None, dry=False):
+    print("  $", " ".join(cmd), f"   (in {cwd})")
+    if dry:
+        return
+    if log_path:
+        with open(log_path, "w") as log:
+            subprocess.run(cmd, cwd=cwd, stdout=log, stderr=subprocess.STDOUT, check=True)
+    else:
+        subprocess.run(cmd, cwd=cwd, check=True)
+
+
+def mini_dataset(dataset):
+    """Accept a NANOAODSIM name and return its MiniAOD parent dataset (asked from DAS; if that fails, built by
+    replacing NanoAODvNN -> MiniAODv6 in the name). A MINIAODSIM name is returned unchanged."""
+    if not dataset.endswith("/NANOAODSIM"):
+        return dataset
+    out = subprocess.run(["dasgoclient", "-query", f"parent dataset={dataset}"], capture_output=True, text=True)
+    parents = [l.strip() for l in out.stdout.splitlines() if l.strip().endswith("/MINIAODSIM")]
+    if out.returncode == 0 and len(parents) == 1:
+        mini = parents[0]
+    else:
+        mini = re.sub(r"NanoAODv\d+", "MiniAODv6", dataset).replace("/NANOAODSIM", "/MINIAODSIM")
+    print(f"  {dataset}\n   -> {mini}")
+    return mini
+
+
+def das_files(dataset, n):
+    """First n files (LFN /store/...) of a dataset from DAS; n <= 0 means all."""
+    out = subprocess.run(["dasgoclient", "-query", f"file dataset={dataset}"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(f"dasgoclient failed for {dataset}:\n{out.stderr.strip()}")
+    lfns = sorted(l.strip() for l in out.stdout.splitlines() if l.strip().startswith("/store/"))
+    return lfns if n <= 0 else lfns[:n]
+
+
+def cms_driver(in_files, n_events):
+    """cmsDriver.py command for the NANO step; in_files are full names (file:/eos/... or root://...)."""
+    return [
+        "cmsDriver.py",
+        "--eventcontent", "NANOAODSIM1",
+        "--customise", "Configuration/DataProcessing/Utils.addMonitoring",
+        "--datatier", "NANOAODSIM",
+        "--conditions", "150X_mcRun3_2024_realistic_v2",
+        "--step", "NANO",
+        "--scenario", "pp",
+        "--era", "Run3_2024",
+        "--nThreads", "5",
+        "--python_filename", CFG,
+        "--fileout", f"file:{TMP_OUT}",
+        "--filein", ",".join(in_files),
+        "--number", str(n_events),
+        "--no_exec",
+        "--mc",
+        "--customise_commands",
+        "process.source.duplicateCheckMode = cms.untracked.string('noDuplicateCheck')",
+    ]
+
+
+def produce(driver, work, out_dir, final, args):
+    """cmsDriver -> add EXTRA_CFG -> cmsRun -> copy the output to final. Returns True if an output was made."""
+    if not args.dry_run:
+        os.makedirs(work, exist_ok=True)
+    run(driver, work, dry=args.dry_run)                                          # writes nano_cfg.py
+    if not args.dry_run:
+        add_extra(os.path.join(work, CFG))                                       # relaxed mediumId + DSAMuon
+    if args.no_run or args.dry_run:
+        if args.dry_run:
+            run(["cmsRun", CFG], work, dry=True)
+        return False
+    run(["cmsRun", CFG], work, os.path.join(work, "cmsRun.log"))
+    tmp = os.path.join(work, TMP_OUT)
+    os.makedirs(out_dir, exist_ok=True)
+    shutil.copy(tmp, final + ".part")                                            # copy, then rename: no half-written file
+    os.rename(final + ".part", final)
+    os.remove(tmp)
+    print("  done")
+    return True
+
+
+def run_background(datasets, args):
+    """One cmsRun per MiniAOD file, input read from DAS via xrootd."""
+    done, skipped, failed = [], [], []
+    for ds in datasets:
+        ds = mini_dataset(ds)
+        primary = ds.strip("/").split("/")[0]
+        out_dir = os.path.join(args.bkg_out_base.rstrip("/"), f"{primary}_{NANO_TAG}")
+        try:
+            lfns = das_files(ds, args.das_files)
+        except RuntimeError as e:
+            print(f"FAILED: {e}")
+            failed.append(ds)
+            continue
+        print(f"\n{ds}\n  {len(lfns)} file(s) -> {out_dir}")
+        if not lfns:
+            print("  no file found in DAS (wrong name? check it on https://cmsweb.cern.ch/das)")
+            failed.append(ds)
+            continue
+        for lfn in lfns:
+            base = os.path.basename(lfn)
+            final = os.path.join(out_dir, base[:-5] + f"_{NANO_TAG}.root")
+            print(f"\n  input : {XROOTD}{lfn}\n  output: {final}")
+            if os.path.exists(final):
+                print("  output exists, skipped")
+                skipped.append(lfn)
+                continue
+            work = os.path.abspath(os.path.join(args.work_dir, primary, base[:-5]))
+            try:
+                if produce(cms_driver([XROOTD + lfn], args.max_events), work, out_dir, final, args):
+                    done.append(lfn)
+            except (subprocess.CalledProcessError, OSError) as e:
+                print(f"  FAILED: {e}  (see {work}/cmsRun.log)")
+                failed.append(lfn)
+    print(f"\nbackground: done {len(done)}, skipped {len(skipped)}, failed {len(failed)}")
+    for f in failed:
+        print("  failed:", f)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--in-base", default=IN_BASE)
+    ap.add_argument("--work-dir", default="nano_work", help="cfg files, logs and temporary outputs")
+    ap.add_argument("--first", type=int, default=None, help="only the first N samples (for a test)")
+    ap.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
+    ap.add_argument("--no-run", action="store_true", help="only write the cfg files, do not run cmsRun")
+    ap.add_argument("--das", action="append", default=[], metavar="DATASET",
+                    help="background dataset from DAS (MINIAODSIM, or NANOAODSIM which is converted); can be repeated")
+    ap.add_argument("--bkg", action="store_true", help=f"run all background datasets in {os.path.basename(BKG_LIST)}")
+    ap.add_argument("--das-list", default=None, help="text file with one DAS dataset per line (# = comment)")
+    ap.add_argument("--only", default=None, help="keep only datasets whose name contains this text (e.g. QCD, TTto, Wto)")
+    ap.add_argument("--das-files", type=int, default=5, help="files per background dataset (-1 = all)")
+    ap.add_argument("--max-events", type=int, default=-1, help="events per background file (-1 = all)")
+    ap.add_argument("--bkg-out-base", default=BKG_OUT_BASE, help="output base for background")
+    args = ap.parse_args()
+
+    datasets = list(args.das)
+    lists = ([BKG_LIST] if args.bkg else []) + ([args.das_list] if args.das_list else [])
+    for path in lists:
+        with open(path) as f:
+            datasets += [l.split("#")[0].strip() for l in f if l.split("#")[0].strip()]
+    if args.only:
+        datasets = [d for d in datasets if args.only in d]
+        if not datasets:
+            sys.exit(f"no dataset contains '{args.only}'")
+    if datasets:                                          # background mode: signal part is not run
+        run_background(datasets, args)
+        return
+
+    in_base = args.in_base.rstrip("/")
+    out_base = in_base.replace("/MiniAOD/", "/NanoAOD/")
+    if out_base == in_base:
+        sys.exit("cannot build the output path: '/MiniAOD/' is not in --in-base")
+
+    samples = sorted(glob.glob(os.path.join(in_base, SAMPLE_GLOB)))
+    print(f"{len(samples)} sample directories match {os.path.join(in_base, SAMPLE_GLOB)}")
+    if not samples:
+        sys.exit("nothing to do")
+
+    done, skipped, failed = [], [], []
+    for d in samples:
+        sample = os.path.basename(d)
+        files = sorted(glob.glob(os.path.join(d, "*.root")))
+        if not files:
+            print(f"{sample}: no .root file, skipped")
+            skipped.append(sample)
+            continue
+
+        in_file = files[:5] # ONE file per directory: the first one
+        mass = float(os.path.basename(in_file[0]).split('_')[2][1:])
+        print('mass: ', mass)
+        if mass != 2:
+            continue
+        out_dir = os.path.join(out_base, to_nano(sample))
+        final = os.path.join(out_dir, to_nano(os.path.basename(in_file[0])))
+        print(f"\n{sample}\n  input : {in_file}\n  output: {final}")
+        '''
+        if os.path.exists(final):
+            print("  output exists, skipped")
+            skipped.append(sample)
+            continue
+        '''
+        work = os.path.abspath(os.path.join(args.work_dir, sample))
+        try:
+            if produce(cms_driver([f"file:{f}" for f in in_file], -1), work, out_dir, final, args):
+                done.append(sample)
+        except (subprocess.CalledProcessError, OSError) as e:
+            print(f"  FAILED: {e}  (see {work}/cmsRun.log)")
+            failed.append(sample)
+        #break
+    #print(f"\ndone: {len(done)}, skipped: {len(skipped)}, failed: {len(failed)}")
+    #for s in failed:
+    #    print("  failed:", s)
+
+
+if __name__ == "__main__":
+    main()
