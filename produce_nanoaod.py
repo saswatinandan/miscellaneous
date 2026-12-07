@@ -253,7 +253,10 @@ def produce(driver, work, out_dir, final, args, gen_vertex=False):
     run(["cmsRun", CFG], work, os.path.join(work, "cmsRun.log"))
     tmp = os.path.join(work, TMP_OUT)
     if getattr(args, "job_out", None):                                          # batch job: write to EOS with xrdcp
-        run(["xrdcp", "-f", "--nopbar", tmp, EOS_XROOTD + final], work)
+        # copy to <final>.part, rename only when the copy is complete: a job killed during the copy leaves only
+        # a .part file, which the "output exists" check ignores, so the file is redone at the next submission
+        run(["xrdcp", "-f", "--nopbar", tmp, EOS_XROOTD + final + ".part"], work)
+        run(["xrdfs", EOS_XROOTD.rstrip("/"), "mv", final + ".part", final], work)
     else:
         os.makedirs(out_dir, exist_ok=True)
         shutil.copy(tmp, final + ".part")                                        # copy, then rename: no half-written file
@@ -286,6 +289,8 @@ use_x509userproxy     = true
 x509userproxy         = {proxy}
 request_cpus          = 5
 +JobFlavour           = "{flavour}"
+max_retries           = {retries}
+success_exit_code     = 0
 MY.WantOS             = "el8"
 queue lfn, final, nevents from {jobs}
 """
@@ -348,7 +353,8 @@ def submit_background(datasets, args):
         with open(jobs_txt, "w") as f:
             f.write("\n".join(jobs) + "\n")
         with open(sub, "w") as f:
-            f.write(SUB.format(job_sh=job_sh, logs=logs, proxy=proxy_copy, flavour=args.job_flavour, jobs=jobs_txt))
+            f.write(SUB.format(job_sh=job_sh, logs=logs, proxy=proxy_copy, flavour=args.job_flavour,
+                               retries=args.max_retries, jobs=jobs_txt))
         to_submit.append(sub)
 
     print(f"\n{len(to_submit)} submit file(s) in {sub_dir}")
@@ -442,6 +448,8 @@ def main():
     ap.add_argument("--submit-dir", default="condor_bkg", help="with --condor: submit files, job list and logs")
     ap.add_argument("--job-flavour", default="workday",
                     help="with --condor: espresso 20m, microcentury 1h, longlunch 2h, workday 8h, tomorrow 1d")
+    ap.add_argument("--max-retries", type=int, default=5,
+                    help="with --condor: rerun a job that ends with a non-zero exit code up to this many times")
     ap.add_argument("--cmssw-dir", default=None, help="with --condor: CMSSW area (default: $CMSSW_BASE)")
     ap.add_argument("--proxy", default=None, help="with --condor: grid proxy file (default: $X509_USER_PROXY or /tmp/x509up_u<uid>)")
     ap.add_argument("--job-lfn", help=argparse.SUPPRESS)       # used inside a batch job
