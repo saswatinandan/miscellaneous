@@ -16,6 +16,7 @@ Background (input taken from DAS, read with xrootd; needs a grid proxy: voms-pro
     python3 produce_nanoaod.py --das /WtoMuNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3/MINIAODSIM --das-files 5
     python3 produce_nanoaod.py --bkg --das-files 5 --max-events 20000     # all datasets in bkg_datasets.txt
     python3 produce_nanoaod.py --bkg --only QCD                          # only datasets whose name contains QCD
+    python3 produce_nanoaod.py --bkg --events-per-dataset 100000         # 100k events per dataset, fewest files
     python3 produce_nanoaod.py --das-list my_list.txt                    # another list
   On HTCondor (one job per file, one cluster per dataset; outputs that already exist are not resubmitted):
     python3 produce_nanoaod.py --bkg --condor --das-files 20 --bkg-max-events -1
@@ -47,7 +48,7 @@ BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_dataset
 #     (isMediumMuon in DataFormats/MuonReco/src/MuonSelectors.cc minus those two; it never had dxy/dz cuts)
 #  2) new table DSAMuon from the displacedStandAloneMuons collection (present in the Run 3 MiniAOD)
 #  3) (disabled for now) new table CaloJet from slimmedCaloJets (calorimeter-only AK4 jets)
-#  4) GenPart_vx/vy/vz: production vertex of the gen particles
+#  4) GenPart_vx/vy/vz: production vertex of the gen particles -- SIGNAL ONLY (GEN_VERTEX_CFG)
 EXTRA_CFG = '''
 # ---------------- added by produce_nanoaod.py ----------------
 from PhysicsTools.NanoAOD.common_cff import Var
@@ -117,23 +118,27 @@ process.schedule.associate(process.dsaMuonTask)
 # process.caloJetTask = cms.Task(process.caloJetTable)
 # process.schedule.associate(process.caloJetTask)
 
+# --------------------------------------------------------------
+'''
+
+# Signal only (needed for the HNL decay length / lifetime reweighting; not used for background):
+GEN_VERTEX_CFG = '''
 # 4) production vertex of gen particles (GenPart_vx/vy/vz); the HNL decay point = vertex of its daughters
 process.genParticleTable.variables.vx = Var("vx", float, doc="gen particle production vertex x [cm]", precision=14)
 process.genParticleTable.variables.vy = Var("vy", float, doc="gen particle production vertex y [cm]", precision=14)
 process.genParticleTable.variables.vz = Var("vz", float, doc="gen particle production vertex z [cm]", precision=14)
-# --------------------------------------------------------------
 '''
 
 
-def add_extra(cfg_path):
-    """Append EXTRA_CFG to the cmsDriver config (once)."""
+def add_extra(cfg_path, gen_vertex):
+    """Append EXTRA_CFG (and, for signal, GEN_VERTEX_CFG) to the cmsDriver config (once)."""
     with open(cfg_path) as f:
         text = f.read()
     if "added by produce_nanoaod.py" in text:
         return
     with open(cfg_path, "a") as f:
-        f.write(EXTRA_CFG)
-    print(f"  added relaxed mediumId + DSAMuon table + GenPart vertex to {cfg_path}")
+        f.write(EXTRA_CFG + (GEN_VERTEX_CFG if gen_vertex else ""))
+    print(f"  added relaxed mediumId + DSAMuon table{' + GenPart vertex' if gen_vertex else ''} to {cfg_path}")
 
 
 def to_nano(name):
@@ -180,6 +185,37 @@ def das_files(dataset, n):
     return lfns if n <= 0 else lfns[:n]
 
 
+def das_files_nevents(dataset):
+    """All files of a dataset from DAS with their number of events: [(LFN, nevents), ...]"""
+    out = subprocess.run(["dasgoclient", "-query", f"file dataset={dataset} | grep file.name, file.nevents"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(f"dasgoclient failed for {dataset}:\n{out.stderr.strip()}")
+    files = []
+    for line in out.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].startswith("/store/") and parts[1].isdigit():
+            files.append((parts[0], int(parts[1])))
+    return files
+
+
+def file_plan(dataset, args):
+    """Which files of a dataset to process and how many events from each: [(LFN, max_events), ...].
+    --events-per-dataset N: the largest files first, as few as possible until N events (the last file is cut);
+    otherwise: the first --das-files files, --bkg-max-events from each."""
+    if args.events_per_dataset is None:
+        return [(lfn, args.max_events) for lfn in das_files(dataset, args.das_files)]
+    plan, total = [], 0
+    for lfn, n in sorted(das_files_nevents(dataset), key=lambda x: (-x[1], x[0])):   # fixed order: reruns pick the same files
+        if total >= args.events_per_dataset:
+            break
+        take = min(n, args.events_per_dataset - total)
+        plan.append((lfn, -1 if take == n else take))                              # -1 = the whole file
+        total += take
+    print(f"  {args.events_per_dataset} events requested -> {len(plan)} file(s), {total} events")
+    return plan
+
+
 def cms_driver(in_files, n_events):
     """cmsDriver.py command for the NANO step; in_files are full names (file:/eos/... or root://...)."""
     return [
@@ -203,13 +239,13 @@ def cms_driver(in_files, n_events):
     ]
 
 
-def produce(driver, work, out_dir, final, args):
+def produce(driver, work, out_dir, final, args, gen_vertex=False):
     """cmsDriver -> add EXTRA_CFG -> cmsRun -> copy the output to final. Returns True if an output was made."""
     if not args.dry_run:
         os.makedirs(work, exist_ok=True)
     run(driver, work, dry=args.dry_run)                                          # writes nano_cfg.py
     if not args.dry_run:
-        add_extra(os.path.join(work, CFG))                                       # relaxed mediumId + DSAMuon
+        add_extra(os.path.join(work, CFG), gen_vertex)                           # relaxed mediumId + DSAMuon (+ GenPart vertex)
     if args.no_run or args.dry_run:
         if args.dry_run:
             run(["cmsRun", CFG], work, dry=True)
@@ -228,18 +264,18 @@ def produce(driver, work, out_dir, final, args):
 
 
 JOB_SH = """#!/bin/bash
-# one background file: MiniAOD -> NanoAOD; arguments: <LFN> <output path on /eos>
+# one background file: MiniAOD -> NanoAOD; arguments: <LFN> <output path on /eos> <max events, -1 = all>
 set -e
 echo "host: $(hostname)  os: $(cat /etc/redhat-release)  start: $(date)"
 source /cvmfs/cms.cern.ch/cmsset_default.sh
 cd {cmssw}/src && eval $(scramv1 runtime -sh) && cd - > /dev/null
-python3 {script} --job-lfn "$1" --job-out "$2" --bkg-max-events {max_events}
+python3 {script} --job-lfn "$1" --job-out "$2" --bkg-max-events "$3"
 echo "end: $(date)"
 """
 
 SUB = """universe              = vanilla
 executable            = {job_sh}
-arguments             = $(lfn) $(final)
+arguments             = $(lfn) $(final) $(nevents)
 output                = {logs}/$(ClusterId).$(ProcId).out
 error                 = {logs}/$(ClusterId).$(ProcId).err
 log                   = {logs}/$(ClusterId).log
@@ -251,7 +287,7 @@ x509userproxy         = {proxy}
 request_cpus          = 5
 +JobFlavour           = "{flavour}"
 MY.WantOS             = "el8"
-queue lfn, final from {jobs}
+queue lfn, final, nevents from {jobs}
 """
 
 
@@ -281,7 +317,7 @@ def submit_background(datasets, args):
     os.makedirs(logs, exist_ok=True)
     job_sh = os.path.join(sub_dir, "job.sh")
     with open(job_sh, "w") as f:
-        f.write(JOB_SH.format(cmssw=cmssw, script=os.path.abspath(__file__), max_events=args.max_events))
+        f.write(JOB_SH.format(cmssw=cmssw, script=os.path.abspath(__file__)))
     os.chmod(job_sh, 0o755)
 
     submit = shutil.which("condor_submit")
@@ -290,18 +326,19 @@ def submit_background(datasets, args):
         ds = mini_dataset(ds)
         primary = ds.strip("/").split("/")[0]
         out_dir = os.path.join(args.bkg_out_base.rstrip("/"), f"{primary}_{NANO_TAG}")
+        print(f"\n{ds}")
         try:
-            lfns = das_files(ds, args.das_files)
+            plan = file_plan(ds, args)
         except RuntimeError as e:
             print(f"FAILED: {e}")
             continue
         jobs = []
-        for lfn in lfns:
+        for lfn, nev in plan:
             final = os.path.join(out_dir, os.path.basename(lfn)[:-5] + f"_{NANO_TAG}.root")
             if os.path.exists(final):
                 continue                                                  # already done
-            jobs.append(f"{lfn} {final}")
-        print(f"\n{ds}\n  {len(lfns)} file(s) in DAS, {len(jobs)} job(s) to submit -> {out_dir}")
+            jobs.append(f"{lfn} {final} {nev}")
+        print(f"  {len(plan)} file(s), {len(jobs)} job(s) to submit -> {out_dir}")
         if not jobs:
             continue
         if not args.dry_run:
@@ -347,28 +384,29 @@ def run_background(datasets, args):
         ds = mini_dataset(ds)
         primary = ds.strip("/").split("/")[0]
         out_dir = os.path.join(args.bkg_out_base.rstrip("/"), f"{primary}_{NANO_TAG}")
+        print(f"\n{ds}")
         try:
-            lfns = das_files(ds, args.das_files)
+            plan = file_plan(ds, args)
         except RuntimeError as e:
             print(f"FAILED: {e}")
             failed.append(ds)
             continue
-        print(f"\n{ds}\n  {len(lfns)} file(s) -> {out_dir}")
-        if not lfns:
+        print(f"  {len(plan)} file(s) -> {out_dir}")
+        if not plan:
             print("  no file found in DAS (wrong name? check it on https://cmsweb.cern.ch/das)")
             failed.append(ds)
             continue
-        for lfn in lfns:
+        for lfn, nev in plan:
             base = os.path.basename(lfn)
             final = os.path.join(out_dir, base[:-5] + f"_{NANO_TAG}.root")
-            print(f"\n  input : {XROOTD}{lfn}\n  output: {final}")
+            print(f"\n  input : {XROOTD}{lfn}   ({'all' if nev < 0 else nev} events)\n  output: {final}")
             if os.path.exists(final):
                 print("  output exists, skipped")
                 skipped.append(lfn)
                 continue
             work = os.path.abspath(os.path.join(args.work_dir, primary, base[:-5]))
             try:
-                if produce(cms_driver([XROOTD + lfn], args.max_events), work, out_dir, final, args):
+                if produce(cms_driver([XROOTD + lfn], nev), work, out_dir, final, args):
                     done.append(lfn)
             except (subprocess.CalledProcessError, OSError) as e:
                 print(f"  FAILED: {e}  (see {work}/cmsRun.log)")
@@ -393,6 +431,9 @@ def main():
     ap.add_argument("--das-files", type=int, default=5, help="files per background dataset (-1 = all)")
     ap.add_argument("--max-events", "--bkg-max-events", dest="max_events", type=int, default=-1,
                     help="events per background file (-1 = all)")
+    ap.add_argument("--events-per-dataset", type=int, default=None,
+                    help="background: N events per dataset from as few files as possible (largest files first); "
+                         "replaces --das-files and --bkg-max-events")
     ap.add_argument("--sig-max-events", type=int, default=-1,
                     help="events per signal sample, over its input files together (-1 = all)")
     ap.add_argument("--bkg-out-base", default=BKG_OUT_BASE, help="output base for background")
@@ -462,7 +503,8 @@ def main():
         '''
         work = os.path.abspath(os.path.join(args.work_dir, sample))
         try:
-            if produce(cms_driver([f"file:{f}" for f in in_file], args.sig_max_events), work, out_dir, final, args):
+            if produce(cms_driver([f"file:{f}" for f in in_file], args.sig_max_events), work, out_dir, final, args,
+                       gen_vertex=True):
                 done.append(sample)
         except (subprocess.CalledProcessError, OSError) as e:
             print(f"  FAILED: {e}  (see {work}/cmsRun.log)")
