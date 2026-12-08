@@ -46,7 +46,10 @@ BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_dataset
 # Appended to nano_cfg.py after cmsDriver.py has written it (before cmsRun):
 #  1) Muon_mediumId = Medium ID WITHOUT the valid-hit-fraction (> 0.8) and global chi2/ndof (< 3) cuts
 #     (isMediumMuon in DataFormats/MuonReco/src/MuonSelectors.cc minus those two; it never had dxy/dz cuts)
-#  2) new table DSAMuon from the displacedStandAloneMuons collection (present in the Run 3 MiniAOD)
+#  2) new table DispMuon from slimmedDisplacedMuons (pat::Muon built from the DSA tracks, as in AN-2023/128 Run 3):
+#     DSA-track variables (dsa_*), isGlobal/isTracker flags, timing, isolation. It replaces the old DSAMuon table
+#     (displacedStandAloneMuons tracks); note: DSA tracks with pT < 3.5 GeV are not in slimmedDisplacedMuons.
+#     Also Muon_isStandalone in the standard Muon table.
 #  3) (disabled for now) new table CaloJet from slimmedCaloJets (calorimeter-only AK4 jets)
 #  4) GenPart_vx/vy/vz: production vertex of the gen particles -- SIGNAL ONLY (GEN_VERTEX_CFG)
 EXTRA_CFG = '''
@@ -59,36 +62,59 @@ process.muonTable.variables.mediumId = Var(
     " && combinedQuality().trkKink < 20 && segmentCompatibility() > 0.303) || segmentCompatibility() > 0.451)",
     bool, doc="RELAXED medium ID: no validFraction > 0.8, no global chi2 < 3")
 
-# 2) displaced standalone muons
-process.dsaMuonTable = cms.EDProducer("SimpleTrackFlatTableProducer",
-    src = cms.InputTag("displacedStandAloneMuons"),
+# 2) displaced muons as pat::Muon (slimmedDisplacedMuons): DSA-based muons merged with displaced tracker (dTK) and
+#    displaced global (dGLB) muons. The dsa_* variables are the DSA track itself (outerTrack, embedded in MiniAOD);
+#    pt/eta/phi are the muon's own (= tracker/global fit for dTK/dGLB). time = DT+CSC, rpcTime = RPC.
+#    direction (MuonTime::direction is an enum): InsideOut if timeInOutErr <= timeOutInErr (and timeNdof >= 2)
+from PhysicsTools.NanoAOD.simplePATMuonFlatTableProducer_cfi import simplePATMuonFlatTableProducer
+_ot = lambda expr, default: f"?outerTrack().isNonnull()?outerTrack().{expr}:{default}"
+process.dispMuonTable = simplePATMuonFlatTableProducer.clone(
+    src = cms.InputTag("slimmedDisplacedMuons"),
     cut = cms.string(""),
-    name = cms.string("DSAMuon"),
-    doc = cms.string("displaced standalone muon tracks"),
+    name = cms.string("DispMuon"),
+    doc = cms.string("slimmedDisplacedMuons (DSA + displaced tracker/global muons, with timing)"),
     singleton = cms.bool(False),
     extension = cms.bool(False),
     variables = cms.PSet(
-        pt       = Var("pt", float, doc="pt"),
-        ptErr    = Var("ptError", float, doc="pt error"),
-        eta      = Var("eta", float, doc="eta"),
-        phi      = Var("phi", float, doc="phi"),
-        charge   = Var("charge", int, doc="charge"),
-        dxy      = Var("dxy", float, doc="dxy w.r.t. (0,0,0)"),
-        dz       = Var("dz", float, doc="dz w.r.t. (0,0,0)"),
-        vx       = Var("vx", float, doc="reference point x"),
-        vy       = Var("vy", float, doc="reference point y"),
-        vz       = Var("vz", float, doc="reference point z"),
-        chi2     = Var("chi2", float, doc="chi2"),
-        ndof     = Var("ndof", float, doc="ndof"),
-        normChi2 = Var("normalizedChi2", float, doc="chi2/ndof"),
-        nValidMuonHits = Var("hitPattern().numberOfValidMuonHits()", int, doc="valid muon-chamber hits"),
-        nValidDTHits   = Var("hitPattern().numberOfValidMuonDTHits()", int, doc="valid DT hits"),
-        nValidCSCHits  = Var("hitPattern().numberOfValidMuonCSCHits()", int, doc="valid CSC hits"),
-        nStations      = Var("hitPattern().muonStationsWithValidHits()", int, doc="muon stations with valid hits"),
+        pt       = Var("pt", float, doc="muon pt (tracker/global fit for dTK/dGLB)"),
+        eta      = Var("eta", float, doc="muon eta"),
+        phi      = Var("phi", float, doc="muon phi"),
+        charge   = Var("charge", int, doc="muon charge"),
+        isStandalone = Var("isStandAloneMuon()", bool, doc="has a DSA track"),
+        isGlobal = Var("isGlobalMuon()", bool, doc="displaced global muon (dGLB)"),
+        isTracker= Var("isTrackerMuon()", bool, doc="displaced tracker muon (dTK)"),
+        dsa_pt     = Var(_ot("pt()", -1), float, doc="DSA track pt"),
+        dsa_ptErr  = Var(_ot("ptError()", -1), float, doc="DSA track pt error"),
+        dsa_eta    = Var(_ot("eta()", -99), float, doc="DSA track eta"),
+        dsa_phi    = Var(_ot("phi()", -99), float, doc="DSA track phi"),
+        dsa_charge = Var(_ot("charge()", 0), int, doc="DSA track charge"),
+        dsa_dxy    = Var(_ot("dxy()", -999), float, doc="DSA track dxy w.r.t. (0,0,0)"),
+        dsa_dz     = Var(_ot("dz()", -999), float, doc="DSA track dz w.r.t. (0,0,0)"),
+        dsa_vx     = Var(_ot("vx()", -999), float, doc="DSA track reference point x"),
+        dsa_vy     = Var(_ot("vy()", -999), float, doc="DSA track reference point y"),
+        dsa_vz     = Var(_ot("vz()", -999), float, doc="DSA track reference point z"),
+        dsa_normChi2 = Var(_ot("normalizedChi2()", -1), float, doc="DSA track chi2/ndof"),
+        dsa_nValidMuonHits = Var(_ot("hitPattern().numberOfValidMuonHits()", -1), int, doc="DSA valid muon hits"),
+        dsa_nValidDTHits   = Var(_ot("hitPattern().numberOfValidMuonDTHits()", -1), int, doc="DSA valid DT hits"),
+        dsa_nValidCSCHits  = Var(_ot("hitPattern().numberOfValidMuonCSCHits()", -1), int, doc="DSA valid CSC hits"),
+        dsa_nStations      = Var(_ot("hitPattern().muonStationsWithValidHits()", -1), int, doc="DSA stations with valid hits"),
+        inTime       = Var("passed('InTimeMuon')", bool, doc="in-time flag (MuonSelectors outOfTimeMuon)"),
+        timeNdof     = Var("time().nDof", int, doc="DT+CSC hits used for the time (0 = no time)"),
+        timeInOut    = Var("time().timeAtIpInOut", float, doc="DT+CSC time at IP, inside-out [ns]"),
+        timeInOutErr = Var("time().timeAtIpInOutErr", float, doc="error [ns]"),
+        timeOutIn    = Var("time().timeAtIpOutIn", float, doc="DT+CSC time at IP, outside-in [ns]"),
+        timeOutInErr = Var("time().timeAtIpOutInErr", float, doc="error [ns]"),
+        rpcTimeNdof  = Var("rpcTime().nDof", int, doc="RPC hits used (0 = no RPC time)"),
+        rpcTimeInOut = Var("rpcTime().timeAtIpInOut", float, doc="RPC time at IP, inside-out [ns]"),
+        rpcTimeInOutErr = Var("rpcTime().timeAtIpInOutErr", float, doc="error [ns]"),
+        chIso03  = Var("pfIsolationR03().sumChargedHadronPt", float, doc="sum pt of charged hadrons, dR < 0.3 [GeV]"),
     ),
 )
-process.dsaMuonTask = cms.Task(process.dsaMuonTable)
-process.schedule.associate(process.dsaMuonTask)
+process.dispMuonTask = cms.Task(process.dispMuonTable)
+process.schedule.associate(process.dispMuonTask)
+
+#    standalone flag in the standard Muon table (the Muon selection itself is unchanged: STA-only muons need pt > 15)
+process.muonTable.variables.isStandalone = Var("isStandAloneMuon()", bool, doc="muon is standalone muon")
 
 # 3) calo jets (calorimeter towers only, no tracks) -- DISABLED for now: remove the "# " at the start of the lines below to switch it on again
 # process.caloJetTable = cms.EDProducer("SimpleCandidateFlatTableProducer",
@@ -138,7 +164,7 @@ def add_extra(cfg_path, gen_vertex):
         return
     with open(cfg_path, "a") as f:
         f.write(EXTRA_CFG + (GEN_VERTEX_CFG if gen_vertex else ""))
-    print(f"  added relaxed mediumId + DSAMuon table{' + GenPart vertex' if gen_vertex else ''} to {cfg_path}")
+    print(f"  added relaxed mediumId + DispMuon table{' + GenPart vertex' if gen_vertex else ''} to {cfg_path}")
 
 
 def to_nano(name):
@@ -245,7 +271,7 @@ def produce(driver, work, out_dir, final, args, gen_vertex=False):
         os.makedirs(work, exist_ok=True)
     run(driver, work, dry=args.dry_run)                                          # writes nano_cfg.py
     if not args.dry_run:
-        add_extra(os.path.join(work, CFG), gen_vertex)                           # relaxed mediumId + DSAMuon (+ GenPart vertex)
+        add_extra(os.path.join(work, CFG), gen_vertex)                           # relaxed mediumId + DispMuon (+ GenPart vertex)
     if args.no_run or args.dry_run:
         if args.dry_run:
             run(["cmsRun", CFG], work, dry=True)
