@@ -47,7 +47,7 @@ BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_dataset
 #  1) Muon_mediumId = Medium ID WITHOUT the valid-hit-fraction (> 0.8) and global chi2/ndof (< 3) cuts
 #     (isMediumMuon in DataFormats/MuonReco/src/MuonSelectors.cc minus those two; it never had dxy/dz cuts)
 #  2) new table DispMuon from slimmedDisplacedMuons (pat::Muon built from the DSA tracks, as in AN-2023/128 Run 3):
-#     DSA-track variables (dsa_*), isGlobal/isTracker flags, timing, isolation. It replaces the old DSAMuon table
+#     only the variables it has in common with the standard Muon table (same names). It replaces the old DSAMuon table
 #     (displacedStandAloneMuons tracks); note: DSA tracks with pT < 3.5 GeV are not in slimmedDisplacedMuons.
 #     Also Muon_isStandalone in the standard Muon table.
 #  3) (disabled for now) new table CaloJet from slimmedCaloJets (calorimeter-only AK4 jets)
@@ -63,58 +63,27 @@ process.muonTable.variables.mediumId = Var(
     bool, doc="RELAXED medium ID: no validFraction > 0.8, no global chi2 < 3")
 
 # 2) displaced muons as pat::Muon (slimmedDisplacedMuons): DSA-based muons merged with displaced tracker (dTK) and
-#    displaced global (dGLB) muons. The dsa_* variables are the DSA track itself (outerTrack, embedded in MiniAOD);
-#    pt/eta/phi are the muon's own (= tracker/global fit for dTK/dGLB). time = DT+CSC, rpcTime = RPC.
-#    direction (MuonTime::direction is an enum): InsideOut if timeInOutErr <= timeOutInErr (and timeNdof >= 2)
+#    displaced global (dGLB) muons. Only the variables of the standard Muon table that can be filled for
+#    slimmedDisplacedMuons, with the SAME names and definitions (copied from muonTable, so dxy/dz are w.r.t. the PV
+#    and mediumId is the relaxed one above). Dropped: everything that needs PAT user data or MVAs that are not
+#    computed for displaced muons (jet*, svIdx, miniIso*, mva*, softMva*, puppi/multi/miniIsoId, tkRelIso/tkIsoId,
+#    triggerIdLoose, VXBS_Cov*, tuneP*) and all external variables (promptMVA, PNet, bsConstrained*, ...)
 from PhysicsTools.NanoAOD.simplePATMuonFlatTableProducer_cfi import simplePATMuonFlatTableProducer
-_ot = lambda expr, default: f"?outerTrack().isNonnull()?outerTrack().{expr}:{default}"
+_disp_vars = process.muonTable.variables.clone()
+for _v in ("jetIdx", "svIdx", "tkRelIso", "miniPFRelIso_chg", "miniPFRelIso_all", "jetRelIso", "jetPtRelv2", "jetDF",
+           "jetNDauCharged", "softMvaId", "softMva", "softMvaRun3", "mvaMuID", "mvaMuID_WP", "tkIsoId", "miniIsoId",
+           "multiIsoId", "puppiIsoId", "triggerIdLoose", "tunepRelPt", "tuneP_pterr", "tuneP_charge",
+           "VXBS_Cov00", "VXBS_Cov03", "VXBS_Cov33"):
+    if hasattr(_disp_vars, _v):
+        delattr(_disp_vars, _v)
 process.dispMuonTable = simplePATMuonFlatTableProducer.clone(
     src = cms.InputTag("slimmedDisplacedMuons"),
     cut = cms.string(""),
     name = cms.string("DispMuon"),
-    doc = cms.string("slimmedDisplacedMuons (DSA + displaced tracker/global muons, with timing)"),
+    doc = cms.string("slimmedDisplacedMuons (DSA + displaced tracker/global muons), variables in common with Muon"),
     singleton = cms.bool(False),
     extension = cms.bool(False),
-    variables = cms.PSet(
-        pt       = Var("pt", float, doc="muon pt (tracker/global fit for dTK/dGLB)"),
-        eta      = Var("eta", float, doc="muon eta"),
-        phi      = Var("phi", float, doc="muon phi"),
-        charge   = Var("charge", int, doc="muon charge"),
-        ptErr    = Var("?bestTrack().isNonnull()?bestTrack().ptError():-1", float, doc="pt error of the muon's best track"),
-        dxy      = Var("?bestTrack().isNonnull()?bestTrack().dxy():-999", float, doc="best track dxy w.r.t. (0,0,0)"),
-        dz       = Var("?bestTrack().isNonnull()?bestTrack().dz():-999", float, doc="best track dz w.r.t. (0,0,0)"),
-        vx       = Var("?bestTrack().isNonnull()?bestTrack().vx():-999", float, doc="best track reference point x"),
-        vy       = Var("?bestTrack().isNonnull()?bestTrack().vy():-999", float, doc="best track reference point y"),
-        vz       = Var("?bestTrack().isNonnull()?bestTrack().vz():-999", float, doc="best track reference point z"),
-        isStandalone = Var("isStandAloneMuon()", bool, doc="has a DSA track"),
-        isGlobal = Var("isGlobalMuon()", bool, doc="displaced global muon (dGLB)"),
-        isTracker= Var("isTrackerMuon()", bool, doc="displaced tracker muon (dTK)"),
-        dsa_pt     = Var(_ot("pt()", -1), float, doc="DSA track pt"),
-        dsa_ptErr  = Var(_ot("ptError()", -1), float, doc="DSA track pt error"),
-        dsa_eta    = Var(_ot("eta()", -99), float, doc="DSA track eta"),
-        dsa_phi    = Var(_ot("phi()", -99), float, doc="DSA track phi"),
-        dsa_charge = Var(_ot("charge()", 0), int, doc="DSA track charge"),
-        dsa_dxy    = Var(_ot("dxy()", -999), float, doc="DSA track dxy w.r.t. (0,0,0)"),
-        dsa_dz     = Var(_ot("dz()", -999), float, doc="DSA track dz w.r.t. (0,0,0)"),
-        dsa_vx     = Var(_ot("vx()", -999), float, doc="DSA track reference point x"),
-        dsa_vy     = Var(_ot("vy()", -999), float, doc="DSA track reference point y"),
-        dsa_vz     = Var(_ot("vz()", -999), float, doc="DSA track reference point z"),
-        dsa_normChi2 = Var(_ot("normalizedChi2()", -1), float, doc="DSA track chi2/ndof"),
-        dsa_nValidMuonHits = Var(_ot("hitPattern().numberOfValidMuonHits()", -1), int, doc="DSA valid muon hits"),
-        dsa_nValidDTHits   = Var(_ot("hitPattern().numberOfValidMuonDTHits()", -1), int, doc="DSA valid DT hits"),
-        dsa_nValidCSCHits  = Var(_ot("hitPattern().numberOfValidMuonCSCHits()", -1), int, doc="DSA valid CSC hits"),
-        dsa_nStations      = Var(_ot("hitPattern().muonStationsWithValidHits()", -1), int, doc="DSA stations with valid hits"),
-        inTime       = Var("passed('InTimeMuon')", bool, doc="in-time flag (MuonSelectors outOfTimeMuon)"),
-        timeNdof     = Var("time().nDof", int, doc="DT+CSC hits used for the time (0 = no time)"),
-        timeInOut    = Var("time().timeAtIpInOut", float, doc="DT+CSC time at IP, inside-out [ns]"),
-        timeInOutErr = Var("time().timeAtIpInOutErr", float, doc="error [ns]"),
-        timeOutIn    = Var("time().timeAtIpOutIn", float, doc="DT+CSC time at IP, outside-in [ns]"),
-        timeOutInErr = Var("time().timeAtIpOutInErr", float, doc="error [ns]"),
-        rpcTimeNdof  = Var("rpcTime().nDof", int, doc="RPC hits used (0 = no RPC time)"),
-        rpcTimeInOut = Var("rpcTime().timeAtIpInOut", float, doc="RPC time at IP, inside-out [ns]"),
-        rpcTimeInOutErr = Var("rpcTime().timeAtIpInOutErr", float, doc="error [ns]"),
-        chIso03  = Var("pfIsolationR03().sumChargedHadronPt", float, doc="sum pt of charged hadrons, dR < 0.3 [GeV]"),
-    ),
+    variables = _disp_vars,
 )
 process.dispMuonTask = cms.Task(process.dispMuonTable)
 process.schedule.associate(process.dispMuonTask)
