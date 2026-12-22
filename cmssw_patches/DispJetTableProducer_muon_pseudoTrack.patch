@@ -1,0 +1,18 @@
+diff --git a/PhysicsTools/NanoAOD/plugins/DispJetTableProducer.cc b/PhysicsTools/NanoAOD/plugins/DispJetTableProducer.cc
+index e5f4e61..b53c4fb 100644
+--- a/PhysicsTools/NanoAOD/plugins/DispJetTableProducer.cc
++++ b/PhysicsTools/NanoAOD/plugins/DispJetTableProducer.cc
+@@ -229,7 +229,12 @@ public:
+           for (size_t iCand = 0; iCand < mu.numberOfSourceCandidatePtrs(); ++iCand) {
+             if (!(mu.sourceCandidatePtr(iCand).isNonnull() and mu.sourceCandidatePtr(iCand).isAvailable()))
+               continue;
+-            ptdiff = fabs(mu.sourceCandidatePtr(iCand)->pt() - vtxTrack->pt());
++            // AN-2018/018 (HNLto2L2Q/HNL run_2018, getMatchedVertex_Muon): compare the TRACK pT of the muon's PF
++            // candidate (pseudoTrack, from which the vertex tracks are built), not the candidate 4-momentum pT
++            const auto* pc = dynamic_cast<const pat::PackedCandidate*>(mu.sourceCandidatePtr(iCand).get());
++            if (!pc or !pc->hasTrackDetails())
++              continue;
++            ptdiff = fabs(pc->pseudoTrack().pt() - vtxTrack->pt());
+             normchi2 = fabs(vtx.chi2() / vtx.ndof());
+ 
+             if (ptdiff < 0.001 and (ptdiff < minptdiff or (ptdiff == minptdiff and normchi2 < minnormchi2))) {
