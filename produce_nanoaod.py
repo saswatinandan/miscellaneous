@@ -6,7 +6,7 @@ config with cmsDriver.py (your options), run it with cmsRun and put the result i
   .../Results/MiniAOD/NLO/<sample>_MiniAODv6/<file>.root
   .../Results/NanoAOD/NLO/<sample>_NanoAOD/<file with MiniAODv6 replaced by NanoAOD>.root
 
-Run it from a shell where cmsenv has been done (CMSSW 15_0_x, el8), so that cmsDriver.py and cmsRun exist.
+Run it from a shell where cmsenv has been done (CMSSW >= 16_0_9 or >= 16_1_3, el8: they contain the EXO SV code), so that cmsDriver.py and cmsRun exist.
     python3 make_nanoaod.py --first 1 --dry-run     # only print the commands for the first sample
     python3 make_nanoaod.py --first 1               # run one sample as a test
     python3 make_nanoaod.py                         # all samples (a sample that already has its output is skipped)
@@ -52,6 +52,8 @@ BKG_LIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bkg_dataset
 #     Also Muon_isStandalone in the standard Muon table.
 #  3) (disabled for now) new table CaloJet from slimmedCaloJets (calorimeter-only AK4 jets)
 #  4) GenPart_vx/vy/vz: production vertex of the gen particles -- SIGNAL ONLY (GEN_VERTEX_CFG)
+#  5) EXO displaced SV (custom_exo_cff.add_dispJetTables): IVF rerun with displaced settings, tables
+#     DispJetMuon, DispJetMuonVtx, DispJetMuonTrk (and the same for Electron)
 EXTRA_CFG = '''
 # ---------------- added by produce_nanoaod.py ----------------
 from PhysicsTools.NanoAOD.common_cff import Var
@@ -119,6 +121,10 @@ process.muonTable.variables.isStandalone = Var("isStandAloneMuon()", bool, doc="
 # process.caloJetTask = cms.Task(process.caloJetTable)
 # process.schedule.associate(process.caloJetTask)
 
+# 5) EXO displaced secondary vertices linked to muons/electrons
+from PhysicsTools.NanoAOD.custom_exo_cff import add_dispJetTables
+process = add_dispJetTables(process)
+
 # --------------------------------------------------------------
 '''
 
@@ -139,7 +145,7 @@ def add_extra(cfg_path, gen_vertex):
         return
     with open(cfg_path, "a") as f:
         f.write(EXTRA_CFG + (GEN_VERTEX_CFG if gen_vertex else ""))
-    print(f"  added relaxed mediumId + DispMuon table{' + GenPart vertex' if gen_vertex else ''} to {cfg_path}")
+    print(f"  added relaxed mediumId + DispMuon table + EXO SV{' + GenPart vertex' if gen_vertex else ''} to {cfg_path}")
 
 
 def to_nano(name):
