@@ -7,10 +7,11 @@ prunedGenParticles). A charged final-state particle counts as an HNL decay produ
 (pdgId 9900012). The displaced muon (HNL -> mu q q') is counted separately, the plots show the OTHER charged particles
 (pions, kaons, protons, electrons, ... from the q q' hadronisation and from hadron decays).
 
-Reco part: each of these gen tracks with pT > 0.8 GeV and |eta| < 2.5 is matched (dR < 0.02, |dpT|/pT < 0.1) to a charged
-reco candidate in packedPFCandidates or lostTracks. Reported: matched or not, hasTrackDetails (only candidates with
-track details become IVF tracks, TrackAndVertexUnpacker.cc), numberOfHits (IVF minHits = 6) and numberOfPixelHits,
-as a function of the HNL decay distance L_xyz (gen, HNL production -> decay point).
+Reco part: each of these gen tracks with pT > 0.8 GeV and |eta| < 2.5, and the displaced muon, is matched (dR < 0.02,
+|dpT|/pT < 0.1) to a charged reco candidate in packedPFCandidates or lostTracks. Reported: matched or not, hasTrackDetails
+(only candidates with track details become IVF tracks, TrackAndVertexUnpacker.cc), numberOfHits (IVF minHits = 6) and
+numberOfPixelHits. Per-event efficiency vs the HNL decay distance L_xyz (gen, HNL production -> decay point): the displaced
+muon and at least one other HNL track are reco-matched (or usable), for events with the gen muon pT > 5 GeV, |eta| < 2.4.
 
 Run with FWLite, after cmsenv (any CMSSW that reads the MiniAOD, e.g. 15_0 or 16_0, el8):
     python3 hnl_decay_tracks.py                      # one sample per mass, 2000 events each
@@ -38,7 +39,8 @@ PT_CUTS = (0.5, 0.8)     # 0.8 = IVF minPt (displacedInclusiveVertexFinder), 0.5
 IVF_MIN_PT = 0.8         # displacedInclusiveVertexFinder minPt
 IVF_MIN_HITS = 6         # displacedInclusiveVertexFinder minHits
 MATCH_DR, MATCH_DPT = 0.02, 0.1                        # gen track <-> reco candidate: dR and |dpT|/pT
-L_BINS = np.array([0., 1., 2., 5., 12., 24., 60., 100.])   # gen L_xyz bins [cm]
+L_BINS = np.array([0., 5., 12., 24., 60.])   # gen L_xyz bins [cm], as the notebook SV efficiency (SV_L3D_BINS)
+MU_PT_MIN, MU_ETA_MAX = 5.0, 2.4             # denominator: gen displaced muon pT > 5 GeV, |eta| < 2.4 (as the notebook)
 
 
 def stat_label(m, x):
@@ -107,7 +109,7 @@ def read_sample(files, max_events):
         ev.getByLabel("prunedGenParticles", h_pruned)
         ev.getByLabel("packedPFCandidates", h_pf)
         ev.getByLabel("lostTracks", h_lost)
-        gen, has_mu, mu = [], False, (np.nan, np.nan)
+        gen, has_mu, mu = [], False, (np.nan, np.nan, np.nan)
         for p in h_gen.product():
             if p.charge() == 0 or not from_hnl(p):
                 continue
@@ -117,7 +119,7 @@ def read_sample(files, max_events):
                     m = m.mother(0) if m.numberOfMothers() > 0 else None
                 if m and abs(m.pdgId()) == HNL_PDGID:
                     has_mu = True                          # the displaced muon: kept apart from the other tracks
-                    mu = (p.pt(), p.eta())
+                    mu = (p.pt(), p.eta(), p.phi())
                     continue
             gen.append((p.pt(), p.eta(), p.phi()))
         gen = np.array(gen, dtype=float).reshape(-1, 3)
@@ -128,7 +130,10 @@ def read_sample(files, max_events):
                 i = match(gpt, geta, gphi, reco)
                 trk.append((i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
                             reco["pix"][i] if i >= 0 else -1))
+        i = match(mu[0], mu[1], mu[2], reco) if np.isfinite(mu[0]) else -1   # reco track of the displaced muon
+        mu_trk = (i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1, reco["pix"][i] if i >= 0 else -1)
         events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "mu_pt": mu[0], "mu_eta": mu[1],
+                           "mu_trk": np.array(mu_trk, dtype=float),
                            "L": hnl_decay_length(h_pruned.product()),
                            "trk": np.array(trk, dtype=float).reshape(-1, 4)})
         n_events += 1
@@ -245,22 +250,29 @@ def reco_plots(results, out):
     with open(os.path.join(out, "summary_reco.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
-    # fraction of gen tracks matched / with details / usable, vs the HNL decay length
+    # per-event efficiency vs the HNL decay length: the displaced muon AND at least one other HNL track are matched
+    # denominator: gen displaced muon with pT > MU_PT_MIN, |eta| < MU_ETA_MAX
+    matched = lambda t: t[..., 0] > 0
+    usable = lambda t: (t[..., 0] > 0) & (t[..., 1] > 0) & (t[..., 2] >= IVF_MIN_HITS)
     centers = 0.5 * (L_BINS[1:] + L_BINS[:-1])
-    for tag, ylabel, fn in (("track_reco_eff_vs_L", "fraction of gen tracks reco-matched", lambda t: t[:, 0] > 0),
-                            ("track_usable_vs_L", f"fraction of gen tracks usable (matched, details, hits >= {IVF_MIN_HITS})",
-                             lambda t: (t[:, 0] > 0) & (t[:, 1] > 0) & (t[:, 2] >= IVF_MIN_HITS))):
+    for tag, ylabel, fn in (("event_eff_matched_vs_L", "fraction of events: μ and ≥ 1 other track reco-matched", matched),
+                            ("event_eff_usable_vs_L",
+                             f"fraction of events: μ and ≥ 1 other track usable\n(matched, details, hits ≥ {IVF_MIN_HITS})", usable)):
         fig, ax = plt.subplots()
         for m, evs in sorted(results.items()):
-            L = np.concatenate([np.full(len(e["trk"]), e["L"]) for e in evs])
-            trk = np.concatenate([e["trk"] for e in evs])
-            ok = fn(trk)
+            den = [e for e in evs if np.isfinite(e["mu_pt"]) and e["mu_pt"] > MU_PT_MIN and abs(e["mu_eta"]) < MU_ETA_MAX]
+            L = np.array([e["L"] for e in den])
+            ok = np.array([bool(fn(e["mu_trk"])) and bool(fn(e["trk"]).any()) for e in den])
             idx = np.digitize(L, L_BINS) - 1
-            frac = [ok[idx == b].mean() if (idx == b).any() else np.nan for b in range(len(centers))]
-            ax.errorbar(centers, frac, xerr=0.5 * np.diff(L_BINS), fmt="o", label=f"M = {m:g} GeV")
+            n = np.array([(idx == b).sum() for b in range(len(centers))])
+            frac = np.array([ok[idx == b].mean() if n[b] else np.nan for b in range(len(centers))])
+            err = np.sqrt(frac * (1 - frac) / np.maximum(n, 1))            # binomial error
+            ax.errorbar(centers, frac, xerr=0.5 * np.diff(L_BINS), yerr=err, fmt="o",
+                        label=f"M = {m:g} GeV (N = {len(den)}, total = {ok.mean() if len(ok) else 0:.2f})")
         ax.set_xlabel(r"gen HNL $L_{xyz}$ [cm]")
         ax.set_ylabel(ylabel)
         ax.set_ylim(0, 1.05)
+        ax.set_title(f"denominator: gen displaced μ with pT > {MU_PT_MIN:g} GeV, |η| < {MU_ETA_MAX}", fontsize=10)
         ax.legend()
         fig.savefig(os.path.join(out, f"{tag}.png"), dpi=120, bbox_inches="tight")
 
