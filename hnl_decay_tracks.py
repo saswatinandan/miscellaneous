@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Gen-level charged particles from the HNL decay, before any vertexing: how many charged tracks does the HNL decay
+give, and what is their pT? Compared with the IVF track cuts (minPt = 0.8 GeV, tracker |eta| < 2.5).
+
+Reads the signal MiniAOD (packedGenParticles = all final-state gen particles, each linked to its ancestors in
+prunedGenParticles). A charged final-state particle counts as an HNL decay product if one of its ancestors is the HNL
+(pdgId 9900012). The displaced muon (HNL -> mu q q') is counted separately, the plots show the OTHER charged particles
+(pions, kaons, protons, electrons, ... from the q q' hadronisation and from hadron decays).
+
+Reco part: each of these gen tracks with pT > 0.8 GeV and |eta| < 2.5 is matched (dR < 0.02, |dpT|/pT < 0.1) to a charged
+reco candidate in packedPFCandidates or lostTracks. Reported: matched or not, hasTrackDetails (only candidates with
+track details become IVF tracks, TrackAndVertexUnpacker.cc), numberOfHits (IVF minHits = 6) and numberOfPixelHits,
+as a function of the HNL decay distance L_xyz (gen, HNL production -> decay point).
+
+Run with FWLite, after cmsenv (any CMSSW that reads the MiniAOD, e.g. 15_0 or 16_0, el8):
+    python3 hnl_decay_tracks.py                      # one sample per mass, 2000 events each
+    python3 hnl_decay_tracks.py --masses 2 5 --max-events 5000
+Plots and a summary table go to --out (default hnl_decay_tracks/).
+"""
+import argparse
+import glob
+import os
+import re
+
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import ROOT
+
+IN_BASE = "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"
+SAMPLE_GLOB = "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
+EOS_XROOTD = "root://eoscms.cern.ch/"
+HNL_PDGID = 9900012
+MUON_PDGID = 13
+ETA_MAX = 2.5            # tracker acceptance
+PT_CUTS = (0.5, 0.8)     # 0.8 = IVF minPt (displacedInclusiveVertexFinder), 0.5 for comparison
+IVF_MIN_PT = 0.8         # displacedInclusiveVertexFinder minPt
+IVF_MIN_HITS = 6         # displacedInclusiveVertexFinder minHits
+MATCH_DR, MATCH_DPT = 0.02, 0.1                        # gen track <-> reco candidate: dR and |dpT|/pT
+L_BINS = np.array([0., 1., 2., 5., 12., 24., 60., 100.])   # gen L_xyz bins [cm]
+
+
+def from_hnl(p):
+    """True if one of the ancestors of p is the HNL (follows the first mother up the decay chain)."""
+    m = p.mother(0) if p.numberOfMothers() > 0 else None
+    for _ in range(200):                                   # protection against loops
+        if not m:
+            return False
+        if abs(m.pdgId()) == HNL_PDGID:
+            return True
+        m = m.mother(0) if m.numberOfMothers() > 0 else None
+    return False
+
+
+def sample_mass(name):
+    """HNL mass in GeV from a sample directory name (..._M5_V..., ..._M2p5_V...)."""
+    m = re.search(r"_M(\d+(?:p\d+)?)_V", name)
+    return float(m.group(1).replace("p", ".")) if m else None
+
+
+def hnl_decay_length(pruned):
+    """Gen L_xyz [cm] of the HNL: production vertex -> decay vertex (= vertex of its first daughter). nan if not found."""
+    for p in pruned:
+        if abs(p.pdgId()) == HNL_PDGID and p.numberOfDaughters() > 0 and abs(p.daughter(0).pdgId()) != HNL_PDGID:
+            d = p.daughter(0)
+            return float(np.sqrt((d.vx() - p.vx())**2 + (d.vy() - p.vy())**2 + (d.vz() - p.vz())**2))
+    return float("nan")
+
+
+def reco_candidates(pf, lost):
+    """Charged reco candidates (packedPFCandidates + lostTracks) as numpy arrays."""
+    rows = [(c.pt(), c.eta(), c.phi(), c.hasTrackDetails(), c.numberOfHits(), c.numberOfPixelHits())
+            for coll in (pf, lost) for c in coll if c.charge() != 0 and c.pt() > 0.5 * IVF_MIN_PT]
+    a = np.array(rows, dtype=float).reshape(-1, 6)
+    return {"pt": a[:, 0], "eta": a[:, 1], "phi": a[:, 2], "details": a[:, 3].astype(bool),
+            "hits": a[:, 4].astype(int), "pix": a[:, 5].astype(int)}
+
+
+def match(gpt, geta, gphi, reco):
+    """Index of the reco candidate matched to a gen track (smallest dR with dR < MATCH_DR, |dpT|/pT < MATCH_DPT), or -1."""
+    if len(reco["pt"]) == 0:
+        return -1
+    dphi = np.abs(reco["phi"] - gphi)
+    dphi = np.where(dphi > np.pi, 2 * np.pi - dphi, dphi)
+    dr = np.hypot(reco["eta"] - geta, dphi)
+    ok = (dr < MATCH_DR) & (np.abs(reco["pt"] - gpt) / gpt < MATCH_DPT)
+    return int(np.argmin(np.where(ok, dr, np.inf))) if ok.any() else -1
+
+
+def read_sample(files, max_events):
+    """Per event: the charged HNL decay products other than the displaced muon (gen pT, eta), the HNL decay length,
+    and for each gen track with pT > IVF_MIN_PT and |eta| < ETA_MAX its reco match (matched, details, hits, pixel hits)."""
+    from DataFormats.FWLite import Events, Handle
+    h_gen, h_pruned = Handle("std::vector<pat::PackedGenParticle>"), Handle("std::vector<reco::GenParticle>")
+    h_pf, h_lost = Handle("std::vector<pat::PackedCandidate>"), Handle("std::vector<pat::PackedCandidate>")
+    events_out, n_events = [], 0
+    for ev in Events([EOS_XROOTD + f for f in files]):
+        if 0 <= max_events <= n_events:
+            break
+        ev.getByLabel("packedGenParticles", h_gen)
+        ev.getByLabel("prunedGenParticles", h_pruned)
+        ev.getByLabel("packedPFCandidates", h_pf)
+        ev.getByLabel("lostTracks", h_lost)
+        gen, has_mu = [], False
+        for p in h_gen.product():
+            if p.charge() == 0 or not from_hnl(p):
+                continue
+            if abs(p.pdgId()) == MUON_PDGID and not has_mu and p.mother(0) and abs(p.mother(0).pdgId()) == HNL_PDGID:
+                has_mu = True                              # the displaced muon itself: not counted
+                continue
+            gen.append((p.pt(), p.eta(), p.phi()))
+        gen = np.array(gen, dtype=float).reshape(-1, 3)
+        reco = reco_candidates(h_pf.product(), h_lost.product())
+        trk = []                                           # gen tracks the IVF could use: matched? details? hits? pixel hits?
+        for gpt, geta, gphi in gen:
+            if gpt > IVF_MIN_PT and abs(geta) < ETA_MAX:
+                i = match(gpt, geta, gphi, reco)
+                trk.append((i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
+                            reco["pix"][i] if i >= 0 else -1))
+        events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "L": hnl_decay_length(h_pruned.product()),
+                           "trk": np.array(trk, dtype=float).reshape(-1, 4)})
+        n_events += 1
+    return events_out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--in-base", default=IN_BASE)
+    ap.add_argument("--masses", type=float, nargs="*", default=None, help="HNL masses in GeV (default: all)")
+    ap.add_argument("--files", type=int, default=2, help="MiniAOD files per sample")
+    ap.add_argument("--max-events", type=int, default=2000, help="events per mass (-1 = all in --files)")
+    ap.add_argument("--out", default="hnl_decay_tracks")
+    args = ap.parse_args()
+
+    ROOT.gSystem.Load("libFWCoreFWLite.so")
+    ROOT.FWLiteEnabler.enable()
+    os.makedirs(args.out, exist_ok=True)
+
+    # one sample per mass: the decay kinematics in the HNL frame do not depend on the coupling
+    samples = {}
+    for d in sorted(glob.glob(os.path.join(args.in_base, SAMPLE_GLOB))):
+        m = sample_mass(os.path.basename(d))
+        if m is not None and m not in samples and (args.masses is None or m in args.masses):
+            samples[m] = d
+    if not samples:
+        raise SystemExit(f"no sample found in {args.in_base}")
+
+    results = {}
+    for m, d in sorted(samples.items()):
+        files = sorted(glob.glob(os.path.join(d, "*.root")))[:args.files]
+        print(f"M = {m:g} GeV: {os.path.basename(d)}, {len(files)} file(s)")
+        results[m] = read_sample(files, args.max_events)
+
+    # summary table
+    lines = ["charged HNL decay products other than the displaced muon, per event",
+             f"{'M [GeV]':>8} {'events':>7} {'<N> all':>8} {'<N> |eta|<2.5':>14}"
+             + "".join(f" {'<N> pT>' + str(c):>10}" for c in PT_CUTS)
+             + "".join(f" {'>=1 pT>' + str(c):>10} {'>=2 pT>' + str(c):>10}" for c in PT_CUTS)]
+    for m, evs in sorted(results.items()):
+        pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
+        acc = [abs(e) < ETA_MAX for e in etas]
+        n_all = np.array([len(p) for p in pts])
+        n_acc = np.array([a.sum() for a in acc])
+        row = f"{m:8g} {len(pts):7d} {n_all.mean():8.2f} {n_acc.mean():14.2f}"
+        n_cut = {c: np.array([((p > c) & a).sum() for p, a in zip(pts, acc)]) for c in PT_CUTS}
+        row += "".join(f" {n_cut[c].mean():10.2f}" for c in PT_CUTS)
+        row += "".join(f" {(n_cut[c] >= 1).mean():10.1%} {(n_cut[c] >= 2).mean():10.1%}" for c in PT_CUTS)
+        lines.append(row)
+    lines.append("(>=1 pT>0.8: the displaced muon has at least one partner track for a 2-track vertex)")
+    print("\n" + "\n".join(lines))
+    with open(os.path.join(args.out, "summary.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    # 1) pT of the charged decay products in the tracker acceptance
+    fig, ax = plt.subplots()
+    for m, evs in sorted(results.items()):
+        pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
+        pt = np.concatenate([p[abs(e) < ETA_MAX] for p, e in zip(pts, etas)])
+        ax.hist(pt, bins=np.linspace(0, 10, 51), histtype="step", density=True, label=f"M = {m:g} GeV")
+    for c in PT_CUTS:
+        ax.axvline(c, ls="--", color="grey")
+    ax.set_yscale("log")
+    ax.set_xlabel(r"gen $p_T$ of charged HNL decay products (no displaced muon), $|\eta| < 2.5$ [GeV]")
+    ax.set_ylabel("normalised")
+    ax.set_title("dashed: 0.5 and 0.8 GeV (IVF minPt = 0.8)", fontsize=10)
+    ax.legend()
+    fig.savefig(os.path.join(args.out, "track_pt.png"), dpi=120, bbox_inches="tight")
+
+    # 2) number of charged decay products per event: all, in acceptance, and in acceptance with pT > 0.8
+    for tag, sel, xlabel in (("n_all", lambda p, e: np.ones(len(p), bool), "all"),
+                             ("n_acc", lambda p, e: abs(e) < ETA_MAX, r"$|\eta| < 2.5$"),
+                             ("n_acc_pt08", lambda p, e: (abs(e) < ETA_MAX) & (p > 0.8), r"$|\eta| < 2.5$, $p_T > 0.8$ GeV")):
+        fig, ax = plt.subplots()
+        for m, evs in sorted(results.items()):
+            pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
+            n = np.array([sel(p, e).sum() for p, e in zip(pts, etas)])
+            ax.hist(n, bins=np.arange(-0.5, 30.5, 1), histtype="step", density=True, label=f"M = {m:g} GeV")
+        ax.set_xlabel(f"charged HNL decay products per event (no displaced muon), {xlabel}")
+        ax.set_ylabel("fraction of events")
+        ax.legend()
+        fig.savefig(os.path.join(args.out, f"{tag}.png"), dpi=120, bbox_inches="tight")
+    reco_plots(results, args.out)
+    print(f"plots and summary.txt / summary_reco.txt in {args.out}/")
+
+
+def reco_plots(results, out):
+    """Reco side of the gen tracks with pT > IVF_MIN_PT, |eta| < ETA_MAX: matched, with track details, >= IVF_MIN_HITS hits."""
+    lines = [f"gen tracks with pT > {IVF_MIN_PT} GeV, |eta| < {ETA_MAX} (HNL decay products, not the displaced muon)",
+             f"{'M [GeV]':>8} {'tracks':>7} {'matched':>8} {'+details':>9} {'+hits>=' + str(IVF_MIN_HITS):>10}"
+             f" {'events >=1 usable':>18}",
+             ]
+    for m, evs in sorted(results.items()):
+        trk = np.concatenate([e["trk"] for e in evs]) if evs else np.zeros((0, 4))
+        usable = lambda t: (t[:, 0] > 0) & (t[:, 1] > 0) & (t[:, 2] >= IVF_MIN_HITS)
+        n = max(len(trk), 1)
+        ev_ok = np.mean([usable(e["trk"]).any() for e in evs]) if evs else 0
+        lines.append(f"{m:8g} {len(trk):7d} {(trk[:, 0] > 0).sum() / n:8.1%} {((trk[:, 0] > 0) & (trk[:, 1] > 0)).sum() / n:9.1%}"
+                     f" {usable(trk).sum() / n:10.1%} {ev_ok:18.1%}")
+    lines.append("usable = reco-matched, with track details, >= 6 hits: the IVF can use it (if its 3D IP passes the seed/cluster cuts)")
+    lines.append("events >=1 usable: the displaced muon has at least one partner track for a 2-track vertex")
+    print("\n" + "\n".join(lines))
+    with open(os.path.join(out, "summary_reco.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+    # fraction of gen tracks matched / with details / usable, vs the HNL decay length
+    centers = 0.5 * (L_BINS[1:] + L_BINS[:-1])
+    for tag, ylabel, fn in (("track_reco_eff_vs_L", "fraction of gen tracks reco-matched", lambda t: t[:, 0] > 0),
+                            ("track_usable_vs_L", f"fraction of gen tracks usable (matched, details, hits >= {IVF_MIN_HITS})",
+                             lambda t: (t[:, 0] > 0) & (t[:, 1] > 0) & (t[:, 2] >= IVF_MIN_HITS))):
+        fig, ax = plt.subplots()
+        for m, evs in sorted(results.items()):
+            L = np.concatenate([np.full(len(e["trk"]), e["L"]) for e in evs])
+            trk = np.concatenate([e["trk"] for e in evs])
+            ok = fn(trk)
+            idx = np.digitize(L, L_BINS) - 1
+            frac = [ok[idx == b].mean() if (idx == b).any() else np.nan for b in range(len(centers))]
+            ax.errorbar(centers, frac, xerr=0.5 * np.diff(L_BINS), fmt="o", label=f"M = {m:g} GeV")
+        ax.set_xlabel(r"gen HNL $L_{xyz}$ [cm]")
+        ax.set_ylabel(ylabel)
+        ax.set_ylim(0, 1.05)
+        ax.legend()
+        fig.savefig(os.path.join(out, f"{tag}.png"), dpi=120, bbox_inches="tight")
+
+    # number of hits and pixel hits of the matched tracks
+    for col, tag, xlabel, line in ((2, "track_hits", "number of tracker hits (matched reco track)", IVF_MIN_HITS),
+                                   (3, "track_pixel_hits", "number of pixel hits (matched reco track)", None)):
+        fig, ax = plt.subplots()
+        for m, evs in sorted(results.items()):
+            trk = np.concatenate([e["trk"] for e in evs])
+            ax.hist(trk[trk[:, 0] > 0, col], bins=np.arange(-0.5, 35.5, 1), histtype="step", density=True,
+                    label=f"M = {m:g} GeV")
+        if line is not None:
+            ax.axvline(line - 0.5, ls="--", color="grey")
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel("normalised")
+        if line is not None:
+            ax.set_title(f"dashed: IVF minHits = {line}", fontsize=10)
+        ax.legend()
+        fig.savefig(os.path.join(out, f"{tag}.png"), dpi=120, bbox_inches="tight")
+
+
+if __name__ == "__main__":
+    main()
