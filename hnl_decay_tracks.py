@@ -107,7 +107,7 @@ def read_sample(files, max_events):
         ev.getByLabel("prunedGenParticles", h_pruned)
         ev.getByLabel("packedPFCandidates", h_pf)
         ev.getByLabel("lostTracks", h_lost)
-        gen, has_mu = [], False
+        gen, has_mu, mu = [], False, (np.nan, np.nan)
         for p in h_gen.product():
             if p.charge() == 0 or not from_hnl(p):
                 continue
@@ -116,7 +116,8 @@ def read_sample(files, max_events):
                 while m and m.pdgId() == p.pdgId():       # skip copies of the same muon (radiation, record copies)
                     m = m.mother(0) if m.numberOfMothers() > 0 else None
                 if m and abs(m.pdgId()) == HNL_PDGID:
-                    has_mu = True                          # the displaced muon itself: not counted
+                    has_mu = True                          # the displaced muon: kept apart from the other tracks
+                    mu = (p.pt(), p.eta())
                     continue
             gen.append((p.pt(), p.eta(), p.phi()))
         gen = np.array(gen, dtype=float).reshape(-1, 3)
@@ -127,7 +128,8 @@ def read_sample(files, max_events):
                 i = match(gpt, geta, gphi, reco)
                 trk.append((i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
                             reco["pix"][i] if i >= 0 else -1))
-        events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "L": hnl_decay_length(h_pruned.product()),
+        events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "mu_pt": mu[0], "mu_eta": mu[1],
+                           "L": hnl_decay_length(h_pruned.product()),
                            "trk": np.array(trk, dtype=float).reshape(-1, 4)})
         n_events += 1
     return events_out
@@ -177,6 +179,14 @@ def main():
         row += "".join(f" {(n_cut[c] >= 1).mean():10.1%} {(n_cut[c] >= 2).mean():10.1%}" for c in PT_CUTS)
         lines.append(row)
     lines.append("(>=1 pT>0.8: the displaced muon has at least one partner track for a 2-track vertex)")
+    lines.append("")
+    lines.append("gen displaced muon (HNL daughter)")
+    lines.append(f"{'M [GeV]':>8} {'found':>7} {'|eta|<2.5':>10} {'+pT>0.8':>8} {'mean pT':>8}")
+    for m, evs in sorted(results.items()):
+        mpt = np.array([e["mu_pt"] for e in evs]); meta = np.array([e["mu_eta"] for e in evs])
+        found = np.isfinite(mpt); acc = found & (np.abs(meta) < ETA_MAX)
+        lines.append(f"{m:8g} {found.mean():7.1%} {acc.mean():10.1%} {(acc & (mpt > IVF_MIN_PT)).mean():8.1%}"
+                     f" {np.nanmean(mpt):8.2f}")
     print("\n" + "\n".join(lines))
     with open(os.path.join(args.out, "summary.txt"), "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -186,13 +196,16 @@ def main():
     for m, evs in sorted(results.items()):
         pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
         pt = np.concatenate([p[abs(e) < ETA_MAX] for p, e in zip(pts, etas)])
-        ax.hist(pt, bins=np.linspace(0, 10, 51), histtype="step", density=True, label=stat_label(m, pt))
+        h = ax.hist(pt, bins=np.linspace(0, 10, 51), histtype="step", density=True, label="other tracks, " + stat_label(m, pt))
+        mpt = np.array([e["mu_pt"] for e in evs if np.isfinite(e["mu_pt"]) and abs(e["mu_eta"]) < ETA_MAX])
+        ax.hist(mpt, bins=np.linspace(0, 10, 51), histtype="step", density=True, ls="--", color=h[2][0].get_edgecolor(),
+                label="displaced μ, " + stat_label(m, mpt))
     for c in PT_CUTS:
         ax.axvline(c, ls="--", color="grey")
     ax.set_yscale("log")
-    ax.set_xlabel(r"gen $p_T$ of charged HNL decay products (no displaced muon), $|\eta| < 2.5$ [GeV]")
+    ax.set_xlabel(r"gen $p_T$ of charged HNL decay products, $|\eta| < 2.5$ [GeV]")
     ax.set_ylabel("normalised")
-    ax.set_title("dashed: 0.5 and 0.8 GeV (IVF minPt = 0.8)", fontsize=10)
+    ax.set_title("solid: other charged tracks, dashed: displaced μ; grey lines: 0.5 and 0.8 GeV (IVF minPt)", fontsize=9)
     ax.legend()
     fig.savefig(os.path.join(args.out, "track_pt.png"), dpi=120, bbox_inches="tight")
 
