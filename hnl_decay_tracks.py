@@ -276,6 +276,43 @@ def reco_plots(results, out):
         ax.legend()
         fig.savefig(os.path.join(out, f"{tag}.png"), dpi=120, bbox_inches="tight")
 
+    # cutflow vs the HNL decay length, one plot per mass: each step is applied on top of the previous ones
+    # denominator as the notebook SV efficiency: gen displaced muon with pT > MU_PT_MIN, |eta| < MU_ETA_MAX, reco-matched
+    steps = [("≥ 1 gen partner: pT > 0.8, |η| < 2.5", lambda e: len(e["trk"]) > 0),
+             ("+ ≥ 1 partner reco-matched", lambda e: bool(matched(e["trk"]).any())),
+             (f"+ μ and partner usable (details, hits ≥ {IVF_MIN_HITS})",
+              lambda e: bool(usable(e["mu_trk"])) and bool(usable(e["trk"]).any()))]
+    cut_lines = ["cutflow (events, cumulative), denominator: gen displaced muon pT > "
+                 f"{MU_PT_MIN:g} GeV, |eta| < {MU_ETA_MAX}, reco-matched, L_xyz < {L_BINS[-1]:g} cm"]
+    for m, evs in sorted(results.items()):
+        den = [e for e in evs if np.isfinite(e["mu_pt"]) and e["mu_pt"] > MU_PT_MIN and abs(e["mu_eta"]) < MU_ETA_MAX
+               and bool(matched(e["mu_trk"])) and e["L"] < L_BINS[-1]]
+        L = np.array([e["L"] for e in den])
+        idx = np.digitize(L, L_BINS) - 1
+        n = np.array([(idx == b).sum() for b in range(len(centers))])
+        passed = np.ones(len(den), bool)
+        fig, ax = plt.subplots()
+        cut_lines.append(f"M = {m:g} GeV: denominator {len(den)} events")
+        for k, (name, cut) in enumerate(steps):
+            passed = passed & np.array([cut(e) for e in den], dtype=bool)
+            frac = np.array([passed[idx == b].mean() if n[b] else np.nan for b in range(len(centers))])
+            err = np.sqrt(frac * (1 - frac) / np.maximum(n, 1))
+            ax.errorbar(centers + (k - 1) * 0.4, frac, xerr=0.5 * np.diff(L_BINS), yerr=err, fmt="o",
+                        label=f"{name} ({passed.mean() if len(den) else 0:.2f})")
+            cut_lines.append(f"   {name:<48s} {passed.mean() if len(den) else 0:6.1%}   per bin: "
+                             + "  ".join(f"{x:5.1%}" if np.isfinite(x) else "  -  " for x in frac))
+        ax.set_xlabel(r"gen HNL $L_{xyz}$ [cm]")
+        ax.set_ylabel("fraction of events (cumulative)")
+        ax.set_ylim(0, 1.05)
+        ax.set_title(f"M = {m:g} GeV, N = {len(den)}; denominator: gen μ pT > {MU_PT_MIN:g} GeV, |η| < {MU_ETA_MAX}, "
+                     "reco-matched", fontsize=9)
+        ax.legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, -0.15), ncol=1)   # below the axes: no overlap
+        fig.savefig(os.path.join(out, f"cutflow_M{m:g}.png"), dpi=120, bbox_inches="tight")
+    cut_lines.append("per bin: L_xyz bins " + ", ".join(f"{a:g}-{b:g}" for a, b in zip(L_BINS[:-1], L_BINS[1:])) + " cm")
+    print("\n" + "\n".join(cut_lines))
+    with open(os.path.join(out, "summary_reco.txt"), "a") as f:
+        f.write("\n" + "\n".join(cut_lines) + "\n")
+
     # number of hits and pixel hits of the matched tracks
     for col, tag, xlabel, line in ((2, "track_hits", "number of tracker hits (matched reco track)", IVF_MIN_HITS),
                                    (3, "track_pixel_hits", "number of pixel hits (matched reco track)", None)):
