@@ -111,9 +111,13 @@ def read_sample(files, max_events):
         for p in h_gen.product():
             if p.charge() == 0 or not from_hnl(p):
                 continue
-            if abs(p.pdgId()) == MUON_PDGID and not has_mu and p.mother(0) and abs(p.mother(0).pdgId()) == HNL_PDGID:
-                has_mu = True                              # the displaced muon itself: not counted
-                continue
+            if abs(p.pdgId()) == MUON_PDGID and not has_mu:
+                m = p.mother(0) if p.numberOfMothers() > 0 else None
+                while m and m.pdgId() == p.pdgId():       # skip copies of the same muon (radiation, record copies)
+                    m = m.mother(0) if m.numberOfMothers() > 0 else None
+                if m and abs(m.pdgId()) == HNL_PDGID:
+                    has_mu = True                          # the displaced muon itself: not counted
+                    continue
             gen.append((p.pt(), p.eta(), p.phi()))
         gen = np.array(gen, dtype=float).reshape(-1, 3)
         reco = reco_candidates(h_pf.product(), h_lost.product())
