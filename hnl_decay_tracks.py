@@ -41,6 +41,11 @@ MATCH_DR, MATCH_DPT = 0.02, 0.1                        # gen track <-> reco cand
 L_BINS = np.array([0., 1., 2., 5., 12., 24., 60., 100.])   # gen L_xyz bins [cm]
 
 
+def stat_label(m, x):
+    """Legend text: mass, number of entries and mean of the plotted values."""
+    return f"M = {m:g} GeV (N = {len(x)}, mean = {np.mean(x):.2f})" if len(x) else f"M = {m:g} GeV (N = 0)"
+
+
 def from_hnl(p):
     """True if one of the ancestors of p is the HNL (follows the first mother up the decay chain)."""
     m = p.mother(0) if p.numberOfMothers() > 0 else None
@@ -177,7 +182,7 @@ def main():
     for m, evs in sorted(results.items()):
         pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
         pt = np.concatenate([p[abs(e) < ETA_MAX] for p, e in zip(pts, etas)])
-        ax.hist(pt, bins=np.linspace(0, 10, 51), histtype="step", density=True, label=f"M = {m:g} GeV")
+        ax.hist(pt, bins=np.linspace(0, 10, 51), histtype="step", density=True, label=stat_label(m, pt))
     for c in PT_CUTS:
         ax.axvline(c, ls="--", color="grey")
     ax.set_yscale("log")
@@ -195,7 +200,7 @@ def main():
         for m, evs in sorted(results.items()):
             pts, etas = [e["pt"] for e in evs], [e["eta"] for e in evs]
             n = np.array([sel(p, e).sum() for p, e in zip(pts, etas)])
-            ax.hist(n, bins=np.arange(-0.5, 30.5, 1), histtype="step", density=True, label=f"M = {m:g} GeV")
+            ax.hist(n, bins=np.arange(-0.5, 30.5, 1), histtype="step", density=True, label=stat_label(m, n))
         ax.set_xlabel(f"charged HNL decay products per event (no displaced muon), {xlabel}")
         ax.set_ylabel("fraction of events")
         ax.legend()
@@ -248,8 +253,8 @@ def reco_plots(results, out):
         fig, ax = plt.subplots()
         for m, evs in sorted(results.items()):
             trk = np.concatenate([e["trk"] for e in evs])
-            ax.hist(trk[trk[:, 0] > 0, col], bins=np.arange(-0.5, 35.5, 1), histtype="step", density=True,
-                    label=f"M = {m:g} GeV")
+            x = trk[trk[:, 0] > 0, col]
+            ax.hist(x, bins=np.arange(-0.5, 35.5, 1), histtype="step", density=True, label=stat_label(m, x))
         if line is not None:
             ax.axvline(line - 0.5, ls="--", color="grey")
         ax.set_xlabel(xlabel)
