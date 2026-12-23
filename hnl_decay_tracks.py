@@ -36,7 +36,8 @@ HNL_PDGID = 9900012
 MUON_PDGID = 13
 ETA_MAX = 2.5            # tracker acceptance
 PT_CUTS = (0.5, 0.8)     # 0.8 = IVF minPt (displacedInclusiveVertexFinder), 0.5 for comparison
-IVF_MIN_PT = 0.8         # displacedInclusiveVertexFinder minPt
+IVF_MIN_PT = 0.8         # displacedInclusiveVertexFinder minPt (applied on the reco track pT)
+GEN_MATCH_PT_MIN = 0.5   # gen partners matched down to this pT, so a reco track just above IVF_MIN_PT is not missed
 IVF_MIN_HITS = 6         # displacedInclusiveVertexFinder minHits
 MATCH_DR, MATCH_DPT = 0.02, 0.1                        # gen track <-> reco candidate: dR and |dpT|/pT
 L_BINS = np.array([0., 5., 12., 24., 60.])   # gen L_xyz bins [cm], as the notebook SV efficiency (SV_L3D_BINS)
@@ -124,18 +125,22 @@ def read_sample(files, max_events):
             gen.append((p.pt(), p.eta(), p.phi()))
         gen = np.array(gen, dtype=float).reshape(-1, 3)
         reco = reco_candidates(h_pf.product(), h_lost.product())
-        trk = []                                           # gen tracks the IVF could use: matched? details? hits? pixel hits?
+        trk, trk_all = [], []                              # per gen track: matched? details? hits? pixel hits? (+ gen pT, reco pT)
         for gpt, geta, gphi in gen:
-            if gpt > IVF_MIN_PT and abs(geta) < ETA_MAX:
+            if gpt > GEN_MATCH_PT_MIN and abs(geta) < ETA_MAX:
                 i = match(gpt, geta, gphi, reco)
-                trk.append((i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
-                            reco["pix"][i] if i >= 0 else -1))
+                row = (i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
+                       reco["pix"][i] if i >= 0 else -1)
+                trk_all.append(row + (gpt, reco["pt"][i] if i >= 0 else -1))
+                if gpt > IVF_MIN_PT:
+                    trk.append(row)                        # gen pT > 0.8: as before, used by all plots except the last cutflow step
         i = match(mu[0], mu[1], mu[2], reco) if np.isfinite(mu[0]) else -1   # reco track of the displaced muon
         mu_trk = (i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1, reco["pix"][i] if i >= 0 else -1)
         events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "mu_pt": mu[0], "mu_eta": mu[1],
                            "mu_trk": np.array(mu_trk, dtype=float),
                            "L": hnl_decay_length(h_pruned.product()),
-                           "trk": np.array(trk, dtype=float).reshape(-1, 4)})
+                           "trk": np.array(trk, dtype=float).reshape(-1, 4),
+                           "trk_all": np.array(trk_all, dtype=float).reshape(-1, 6)})
         n_events += 1
     return events_out
 
@@ -280,8 +285,8 @@ def reco_plots(results, out):
     # denominator as the notebook SV efficiency: gen displaced muon with pT > MU_PT_MIN, |eta| < MU_ETA_MAX, reco-matched
     steps = [("≥ 1 gen partner: pT > 0.8, |η| < 2.5", lambda e: len(e["trk"]) > 0),
              ("+ ≥ 1 partner reco-matched", lambda e: bool(matched(e["trk"]).any())),
-             (f"+ μ and partner usable (details, hits ≥ {IVF_MIN_HITS})",
-              lambda e: bool(usable(e["mu_trk"])) and bool(usable(e["trk"]).any()))]
+             (f"+ μ and partner usable (reco pT > {IVF_MIN_PT}, details, hits ≥ {IVF_MIN_HITS})",
+              lambda e: bool(usable(e["mu_trk"])) and bool((usable(e["trk_all"]) & (e["trk_all"][:, 5] > IVF_MIN_PT)).any()))]
     cut_lines = ["cutflow (events, cumulative), denominator: gen displaced muon pT > "
                  f"{MU_PT_MIN:g} GeV, |eta| < {MU_ETA_MAX}, reco-matched, L_xyz < {L_BINS[-1]:g} cm"]
     for m, evs in sorted(results.items()):
