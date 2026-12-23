@@ -40,6 +40,8 @@ IVF_MIN_PT = 0.8         # displacedInclusiveVertexFinder minPt (applied on the 
 GEN_MATCH_PT_MIN = 0.5   # gen partners matched down to this pT, so a reco track just above IVF_MIN_PT is not missed
 IVF_MIN_HITS = 6         # displacedInclusiveVertexFinder minHits
 MATCH_DR, MATCH_DPT = 0.02, 0.1                        # gen track <-> reco candidate: dR and |dpT|/pT
+B_FIELD = 3.8            # T, CMS solenoid
+HELIX = True             # match with the gen phi propagated to the closest approach (--no-helix: raw gen phi)
 L_BINS = np.array([0., 5., 12., 24., 60.])   # gen L_xyz bins [cm], as the notebook SV efficiency (SV_L3D_BINS)
 MU_PT_MIN, MU_ETA_MAX = 5.0, 2.4             # denominator: gen displaced muon pT > 5 GeV, |eta| < 2.4 (as the notebook)
 
@@ -68,12 +70,25 @@ def sample_mass(name):
 
 
 def hnl_decay_length(pruned):
-    """Gen L_xyz [cm] of the HNL: production vertex -> decay vertex (= vertex of its first daughter). nan if not found."""
+    """Gen HNL decay: L_xyz [cm] (production vertex -> decay vertex = vertex of its first daughter) and the decay point
+    in x, y relative to the production vertex (dx, dy) [cm]. nan if not found."""
     for p in pruned:
         if abs(p.pdgId()) == HNL_PDGID and p.numberOfDaughters() > 0 and abs(p.daughter(0).pdgId()) != HNL_PDGID:
             d = p.daughter(0)
-            return float(np.sqrt((d.vx() - p.vx())**2 + (d.vy() - p.vy())**2 + (d.vz() - p.vz())**2))
-    return float("nan")
+            dx, dy, dz = d.vx() - p.vx(), d.vy() - p.vy(), d.vz() - p.vz()
+            return float(np.sqrt(dx**2 + dy**2 + dz**2)), float(dx), float(dy)
+    return float("nan"), 0.0, 0.0
+
+
+def phi_at_pca(dx, dy, phi, pt, q):
+    """Gen phi propagated along the helix (x-y circle in B_FIELD) from the production point (dx, dy) [cm], relative to
+    the primary vertex, to the point of closest approach to the primary vertex, where the reco track phi is given."""
+    if not HELIX or q == 0 or (dx == 0 and dy == 0):
+        return phi
+    R = pt / (0.3 * B_FIELD) * 100.0                               # curvature radius [cm]
+    cx, cy = dx + q * R * np.sin(phi), dy - q * R * np.cos(phi)    # circle centre
+    n = np.hypot(cx, cy)
+    return float(np.arctan2(q * cx / n, -q * cy / n))
 
 
 def reco_candidates(pf, lost):
@@ -110,7 +125,8 @@ def read_sample(files, max_events):
         ev.getByLabel("prunedGenParticles", h_pruned)
         ev.getByLabel("packedPFCandidates", h_pf)
         ev.getByLabel("lostTracks", h_lost)
-        gen, has_mu, mu = [], False, (np.nan, np.nan, np.nan)
+        L, dx, dy = hnl_decay_length(h_pruned.product())   # HNL decay point: production point of its decay products
+        gen, has_mu, mu = [], False, (np.nan, np.nan, np.nan, 0)
         for p in h_gen.product():
             if p.charge() == 0 or not from_hnl(p):
                 continue
@@ -120,25 +136,25 @@ def read_sample(files, max_events):
                     m = m.mother(0) if m.numberOfMothers() > 0 else None
                 if m and abs(m.pdgId()) == HNL_PDGID:
                     has_mu = True                          # the displaced muon: kept apart from the other tracks
-                    mu = (p.pt(), p.eta(), p.phi())
+                    mu = (p.pt(), p.eta(), p.phi(), p.charge())
                     continue
-            gen.append((p.pt(), p.eta(), p.phi()))
-        gen = np.array(gen, dtype=float).reshape(-1, 3)
+            gen.append((p.pt(), p.eta(), p.phi(), p.charge()))
+        gen = np.array(gen, dtype=float).reshape(-1, 4)
         reco = reco_candidates(h_pf.product(), h_lost.product())
         trk, trk_all = [], []                              # per gen track: matched? details? hits? pixel hits? (+ gen pT, reco pT)
-        for gpt, geta, gphi in gen:
+        for gpt, geta, gphi, gq in gen:
             if gpt > GEN_MATCH_PT_MIN and abs(geta) < ETA_MAX:
-                i = match(gpt, geta, gphi, reco)
+                i = match(gpt, geta, phi_at_pca(dx, dy, gphi, gpt, gq), reco)
                 row = (i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1,
                        reco["pix"][i] if i >= 0 else -1)
                 trk_all.append(row + (gpt, reco["pt"][i] if i >= 0 else -1))
                 if gpt > IVF_MIN_PT:
                     trk.append(row)                        # gen pT > 0.8: as before, used by all plots except the last cutflow step
-        i = match(mu[0], mu[1], mu[2], reco) if np.isfinite(mu[0]) else -1   # reco track of the displaced muon
+        i = match(mu[0], mu[1], phi_at_pca(dx, dy, mu[2], mu[0], mu[3]), reco) if np.isfinite(mu[0]) else -1  # displaced muon
         mu_trk = (i >= 0, i >= 0 and reco["details"][i], reco["hits"][i] if i >= 0 else -1, reco["pix"][i] if i >= 0 else -1)
         events_out.append({"pt": gen[:, 0], "eta": gen[:, 1], "mu_pt": mu[0], "mu_eta": mu[1],
                            "mu_trk": np.array(mu_trk, dtype=float),
-                           "L": hnl_decay_length(h_pruned.product()),
+                           "L": L,
                            "trk": np.array(trk, dtype=float).reshape(-1, 4),
                            "trk_all": np.array(trk_all, dtype=float).reshape(-1, 6)})
         n_events += 1
@@ -152,7 +168,10 @@ def main():
     ap.add_argument("--files", type=int, default=2, help="MiniAOD files per sample")
     ap.add_argument("--max-events", type=int, default=2000, help="events per mass (-1 = all in --files)")
     ap.add_argument("--out", default="hnl_decay_tracks")
+    ap.add_argument("--no-helix", action="store_true", help="match with the raw gen phi (no helix propagation)")
     args = ap.parse_args()
+    global HELIX
+    HELIX = not args.no_helix
 
     ROOT.gSystem.Load("libFWCoreFWLite.so")
     ROOT.FWLiteEnabler.enable()
