@@ -20,6 +20,9 @@ Run on lxplus with a grid proxy (--local also needs cmsenv in a CMSSW >= 16_0_9 
     python3 scripts/produce_nano.py --condor                                  # one job per file, all samples
     python3 scripts/produce_nano.py --condor --no-submit                      # only write the submit files
     python3 scripts/produce_nano.py --condor --files-per-job 3 --max-events 50000
+    python3 scripts/produce_nano.py --condor --signal                         # only signal (EOS), all masses
+    python3 scripts/produce_nano.py --condor --mass 3 5                       # only signal with M = 3 and 5 GeV
+    python3 scripts/produce_nano.py --condor --bkg                            # only background
 Re-running the same command only redoes outputs that do not exist yet (failed or missing jobs).
 condor_submit is not available inside cmssw-el8: there use --no-submit, leave the container and submit the
 printed .sub files.
@@ -36,7 +39,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from fw import common  # noqa: E402
+from fw import common, condor  # noqa: E402
 
 CFG_NAME = "nano_cfg.py"
 
@@ -74,8 +77,9 @@ python3 -c "import sys; sys.path.insert(0, '.'); import produce_nanoaod as p; p.
 cat runtime_cfg.py >> {cfg}
 
 export FW_INPUTS="$1" FW_OUTPUT=nano.root FW_MAXEVENTS="$3" FW_NTHREADS="$4"
-if ! cmsRun {cfg} > cmsRun.log 2>&1 || [ ! -s nano.root ]; then
-  echo "cmsRun failed; last 60 lines of cmsRun.log:"; tail -60 cmsRun.log; exit 1
+rc=0; cmsRun {cfg} > cmsRun.log 2>&1 || rc=$?
+if [ $rc -ne 0 ] || [ ! -s nano.root ]; then         # the exit code is read by fw/condor.py to choose the fix
+  echo "last 60 lines of cmsRun.log:"; tail -60 cmsRun.log; echo "cmsRun exit code $rc"; exit 1
 fi
 # copy to <output>.part and rename when complete: a killed copy never looks like a finished output
 xrdfs {eos_host} mkdir -p "$(dirname "$2")"
@@ -169,23 +173,21 @@ def plan_jobs(meta, args, fw):
 
 
 def status(metas, args, fw):
-    print(f"{'sample':28s} {'era':7s} {'jobs':>6s} {'done':>6s} {'missing':>8s}")
+    print(f"{'sample':40s} {'era':7s} {'jobs':>6s} {'done':>6s} {'missing':>8s}")
     for m in metas:
         jobs = plan_jobs(m, args, fw)
         done = sum(os.path.exists(o) for _, o, _ in jobs)
-        print(f"{m['sample']:28s} {m['era']:7s} {len(jobs):6d} {done:6d} {len(jobs) - done:8d}")
+        print(f"{m['sample']:40s} {m['era']:7s} {len(jobs):6d} {done:6d} {len(jobs) - done:8d}")
 
 
 def run_local(todo, args, fw):
     """Run the jobs here, --workers cmsRun at the same time (each with --threads threads)."""
-    xin = fw["settings"]["xrootd_in"]
-
     def one(job):
         cfg, inputs, out, nev = job
         rel = os.path.relpath(out, args.out_base)[:-5]              # unique work area per output file
         work = os.path.abspath(os.path.join(args.work_dir, "local", rel))
         os.makedirs(work, exist_ok=True)
-        env = dict(os.environ, FW_INPUTS=",".join(xin + l for l in inputs), FW_OUTPUT="nano.root",
+        env = dict(os.environ, FW_INPUTS=",".join(common.input_url(l, fw) for l in inputs), FW_OUTPUT="nano.root",
                    FW_MAXEVENTS=str(nev), FW_NTHREADS=str(args.threads))
         t0 = time.time()
         with open(os.path.join(work, "cmsRun.log"), "w") as log:
@@ -220,7 +222,6 @@ def job_release(fw, era):
 def submit_condor(todo_by_sample, args, fw, mod):
     proxy = common.find_proxy(args.proxy) if not args.dry_run else "<proxy>"
     eos = fw["settings"]["eos_xrootd"]
-    xin = fw["settings"]["xrootd_in"]
     sub_dir = os.path.abspath(os.path.join(args.work_dir, "condor"))
     logs = os.path.join(sub_dir, "logs")
     os.makedirs(logs, exist_ok=True)
@@ -245,7 +246,7 @@ def submit_condor(todo_by_sample, args, fw, mod):
         jobs_txt = os.path.join(sub_dir, f"{key}.jobs")
         with open(jobs_txt, "w") as f:
             for _, inputs, out, nev in jobs:
-                f.write(f"{','.join(xin + l for l in inputs)} {out} {nev}\n")
+                f.write(f"{','.join(common.input_url(l, fw) for l in inputs)} {out} {nev}\n")
         sub = os.path.join(sub_dir, f"{key}.sub")
         with open(sub, "w") as f:
             f.write(SUB.format(job_sh=job_scripts[(era, sig)], producer=producer, runtime_cfg=runtime_cfg, logs=logs,
@@ -258,11 +259,15 @@ def submit_condor(todo_by_sample, args, fw, mod):
     for sub, n in subs:
         if args.dry_run or args.no_submit or not exe:
             print(f"  condor_submit {sub}      # {n} job(s)")
-        else:
-            subprocess.run([exe, sub], check=True)
+        else:                                   # records the cluster in <sub>.state.json for condor_check.py
+            condor.submit(sub, output_col=2)
     if subs and not exe and not (args.dry_run or args.no_submit):
         print("condor_submit not found here (inside cmssw-el8?): leave the container and run the lines above")
+    if subs and (args.dry_run or args.no_submit or not exe):
+        print("after condor_submit by hand, record the cluster:  python3 scripts/condor_check.py <sub> --cluster <ID>")
     print(f"logs: {logs}      progress: python3 scripts/produce_nano.py --status")
+    print(f"failed jobs (why, and resubmit with more memory / time):  python3 scripts/condor_check.py "
+          f"{sub_dir}/*.sub --resubmit")
 
 
 def main():
@@ -271,6 +276,10 @@ def main():
     ap.add_argument("--fw-config", default=None, help="default: config/fw.yaml")
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
     ap.add_argument("--eras", nargs="*", default=None)
+    ap.add_argument("--signal", action="store_true", help="only the signal samples (MiniAOD on EOS)")
+    ap.add_argument("--bkg", action="store_true", help="only the background samples (DAS)")
+    ap.add_argument("--mass", type=float, nargs="*", default=None,
+                    help="only signal samples with these HNL masses in GeV, e.g. --mass 3 5 8 (default: all masses)")
     ap.add_argument("--out-base", default=None, help="default: settings.nano_out_base of fw.yaml")
     ap.add_argument("--work-dir", default="work_nano", help="configs, local work areas, condor files and logs")
     ap.add_argument("--files-per-job", type=int, default=1)
@@ -296,7 +305,10 @@ def main():
 
     fw = common.load_fw_config(args.fw_config)
     args.out_base = args.out_base or fw["settings"]["nano_out_base"]
-    metas = common.read_metadata(args.metadata, args.only, args.eras)
+    if args.signal and args.bkg:
+        sys.exit("--signal and --bkg together = everything: give neither")
+    kind = "signal" if (args.signal or args.mass) else "bkg" if args.bkg else None
+    metas = common.read_metadata(args.metadata, args.only, args.eras, args.mass, kind)
     if args.status:
         status(metas, args, fw)
         return
@@ -316,7 +328,7 @@ def main():
                 n_done += 1
                 continue
             jobs.append((cfg, inputs, out, nev))
-        print(f"{m['sample']:28s} {m['era']:7s} {len(jobs)} job(s) to run")
+        print(f"{m['sample']:40s} {m['era']:7s} {len(jobs)} job(s) to run")
         if jobs:
             todo_by_sample[f"{m['sample']}__{m['era']}"] = (m, jobs)
     n_todo = sum(len(jobs) for _, jobs in todo_by_sample.values())

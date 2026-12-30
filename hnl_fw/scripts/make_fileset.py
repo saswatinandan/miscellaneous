@@ -25,6 +25,8 @@ def main():
     ap.add_argument("--nano-base", default=None, help="default: settings.nano_out_base of fw.yaml")
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--eras", nargs="*", default=None)
+    ap.add_argument("--mass", type=float, nargs="*", default=None,
+                    help="only signal samples with these HNL masses (background kept); default: all masses")
     ap.add_argument("--no-xrootd", action="store_true", help="write /eos paths instead of root://eoscms...")
     ap.add_argument("--out", default=None, help="default: filesets/<metadata tag>.json")
     args = ap.parse_args()
@@ -38,6 +40,8 @@ def main():
     fileset, total = {}, 0
     print(f"{'dataset':40s} {'NanoAOD files':>14s} {'MiniAOD files':>14s}")
     for m in common.read_metadata(args.metadata, args.only, args.eras):
+        if args.mass and m.get("is_signal") and not common.select(m, masses=args.mass):
+            continue
         files = sorted(glob.glob(os.path.join(common.nano_dir(fw, base, m["sample"], m["era"]), "*.root")))
         key = f"{m['sample']}__{m['era']}"
         print(f"{key:40s} {len(files):14d} {m['nfiles']:14d}")

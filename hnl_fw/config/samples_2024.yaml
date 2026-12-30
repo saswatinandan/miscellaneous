@@ -14,6 +14,19 @@ eras: ["2024"]
 # events, "all" adds them all. A sample can override this with its own  dataset_choice: all
 dataset_choice: largest
 
+# Signal: private MiniAOD on EOS (not in DAS). Every directory in eos_dir matching dir_glob is one sample; its name is
+# the directory name without `strip`; the HNL mass is read from it (..._M5_V..., ..._M2p5_V... -> 5, 2.5 GeV).
+# make_metadata.py lists the .root files of each directory (and counts the events if PyROOT is there, i.e. after
+# cmsenv); produce_nano.py lists them again when it makes the jobs (kept in work_nano/filelists.json).
+signal:
+  eos_dir: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"
+  dir_glob: "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
+  strip: "_Run3Summer24-150X_MiniAODv6"
+  eras: ["2024"]
+  process: signal
+  xsec_pb: null
+  xsec_note: "fill per sample (MadGraph cross section of the gridpack)"
+
 samples:
   # ---- W + jets. Note: WJetsToLNu (MLM, inclusive) 61334.9 pb for l = e, mu, tau together; 2024 has one dataset per flavour -> 1/3 each
   WtoENu-2Jets:

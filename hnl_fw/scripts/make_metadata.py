@@ -19,9 +19,14 @@ Run on lxplus after cmsenv (gives dasgoclient and PyYAML), with a grid proxy:
     python3 scripts/make_metadata.py                          # all samples, all eras of samples_2024.yaml
     python3 scripts/make_metadata.py --only TTto2L2Nu         # add / update only these samples
     python3 scripts/make_metadata.py --force                  # look up again samples already in the file
+    python3 scripts/make_metadata.py --signal                 # only the signal samples (EOS), all masses
+    python3 scripts/make_metadata.py --mass 3 5 8             # only the signal samples with these masses
+Signal (block "signal:" of the samples file): private MiniAOD on EOS, one sample per directory; the entry has
+"source": "eos", "mass", "eos_dir", "eos_files" (command that lists its files) instead of the DAS fields.
 """
 import argparse
 import datetime
+import fnmatch
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -72,6 +77,65 @@ def one(sample, spec, era, era_cfg, choice):
     return meta, "\n".join(lines)
 
 
+def count_events(files):
+    """Events in MiniAOD files (tree "Events") with PyROOT (there after cmsenv); None if PyROOT is not there."""
+    try:
+        import ROOT  # noqa: F401
+    except ImportError:
+        return None
+    n = 0
+    for f in files:
+        tf = ROOT.TFile.Open(f if not f.startswith("/eos/") else "root://eoscms.cern.ch/" + f)
+        if not tf or tf.IsZombie():
+            raise RuntimeError(f"cannot open {f}")
+        n += int(tf.Get("Events").GetEntries())
+        tf.Close()
+    return n
+
+
+def signal_entries(sig, eras, fw, only, masses, count, skip=()):
+    """Metadata entries of the signal samples on EOS: one per directory of sig["eos_dir"] matching dir_glob."""
+    base = sig["eos_dir"].rstrip("/")
+    if os.path.isdir(base):
+        dirs = sorted(d for d in os.listdir(base) if fnmatch.fnmatch(d, sig["dir_glob"]))
+    else:
+        r = common.subprocess.run(["xrdfs", "root://eoscms.cern.ch", "ls", base], capture_output=True, text=True)
+        dirs = sorted(os.path.basename(l.strip()) for l in r.stdout.splitlines()
+                      if fnmatch.fnmatch(os.path.basename(l.strip()), sig["dir_glob"]))
+    if not dirs:
+        print(f"signal: no directory {sig['dir_glob']} in {base}")
+    out = []
+    for d in dirs:
+        sample = d[:-len(sig["strip"])] if sig.get("strip") and d.endswith(sig["strip"]) else d
+        mass = common.sample_mass(sample)
+        if only and not any(o in sample for o in only):
+            continue
+        if masses and (mass is None or not any(abs(mass - x) < 1e-6 for x in masses)):
+            continue
+        if all(f"{sample}__{era}" in skip for era in eras if era in sig.get("eras", eras)):
+            print(f"{sample:34s} already in the metadata file, kept (--force to redo)")
+            continue
+        path = f"{base}/{d}"
+        files = common.eos_root_files(path)
+        nev = count_events(files) if count and files else None
+        for era in eras:
+            if era not in sig.get("eras", eras):
+                continue
+            out.append({
+                "sample": sample, "era": era, "process": sig.get("process", "signal"), "is_signal": True,
+                "mass": mass, "source": "eos",
+                "xsec_pb": (sig.get("xsec_pb_by_sample") or {}).get(sample, sig.get("xsec_pb")),
+                "xsec_note": sig.get("xsec_note", ""), "lumi_fb": fw["eras"][era].get("lumi_fb"),
+                "eos_dir": path, "eos_files": f"ls {path}/*.root",
+                "datasets": [{"name": path, "nevents": nev, "nfiles": len(files), "eos_files": f"ls {path}/*.root"}],
+                "nevents": nev, "nfiles": len(files),
+                "created": datetime.datetime.now().isoformat(timespec="seconds"),
+            })
+            print(f"{sample:34s} {era:6s} signal M = {mass} GeV, {len(files)} files, "
+                  f"{'?' if nev is None else f'{nev:,}'} events   ({path})")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--samples", default=os.path.join(common.CONFIG_DIR, "samples_2024.yaml"))
@@ -82,6 +146,11 @@ def main():
     ap.add_argument("--jobs", type=int, default=6, help="DAS queries running at the same time")
     ap.add_argument("--force", action="store_true", help="look up again samples that are already in the file")
     ap.add_argument("--list", action="store_true", help="only print what is found, write nothing")
+    ap.add_argument("--signal", action="store_true", help="only the signal samples (EOS)")
+    ap.add_argument("--bkg", action="store_true", help="only the background samples (DAS)")
+    ap.add_argument("--mass", type=float, nargs="*", default=None,
+                    help="only signal samples with these HNL masses in GeV (e.g. --mass 3 5 8); default: all masses")
+    ap.add_argument("--no-signal-events", action="store_true", help="do not count the signal events (faster)")
     args = ap.parse_args()
 
     fw = common.load_fw_config(args.fw_config)
@@ -98,8 +167,10 @@ def main():
         if spec.get("dataset_choice", default_choice) not in ("largest", "all"):
             sys.exit(f"{name}: dataset_choice must be 'largest' or 'all'")
     store = common.load_metadata_file(out)                       # entries already there are kept
+    do_signal = "signal" in smp and not args.bkg
+    do_bkg = not (args.signal or args.mass)
     todo = []
-    for sample, spec in smp["samples"].items():
+    for sample, spec in (smp["samples"].items() if do_bkg else []):
         if args.only and not any(o in sample for o in args.only):
             continue
         for era in eras:
@@ -107,7 +178,7 @@ def main():
                 print(f"{sample:34s} {era:6s} already in {out}, kept (--force to redo)")
                 continue
             todo.append((sample, spec, era))
-    print(f"{len(todo)} sample x era to look up in DAS")
+    print(f"{len(todo)} background sample x era to look up in DAS")
 
     def work(item):
         sample, spec, era = item
@@ -126,6 +197,11 @@ def main():
             if meta["xsec_pb"] is None:
                 print(f"    note: xsec_pb not set for {sample} (the plots will skip it until it is filled)")
             store["samples"][f"{sample}__{era}"] = meta
+    if do_signal:
+        print("signal samples on EOS:")
+        skip = () if (args.force or args.list) else set(store["samples"])
+        for meta in signal_entries(smp["signal"], eras, fw, args.only, args.mass, not args.no_signal_events, skip):
+            store["samples"][f"{meta['sample']}__{meta['era']}"] = meta
     if not args.list:
         store.update(tag=tag, samples_file=os.path.relpath(os.path.abspath(args.samples), common.FW_DIR),
                      created=datetime.datetime.now().isoformat(timespec="seconds"))

@@ -21,6 +21,7 @@ config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024.json     
 | `scripts/make_fileset.py` | step 3 |
 | `analysis/processor.py` | coffea processor (selection, histograms) |
 | `scripts/run_analysis.py` | step 4 (local parallel, or condor split / resubmit / merge) |
+| `scripts/condor_check.py`, `fw/condor.py` | any condor submission: why jobs failed, resubmit with more memory / time |
 | `scripts/plot.py` | step 5 |
 
 ## Before the first production: CHECK these
@@ -66,8 +67,15 @@ python3 scripts/produce_nano.py --local --workers 4 --only DYto2Mu # 4 cmsRun at
 python3 scripts/produce_nano.py --condor --no-submit    # one job per MiniAOD file, all samples
 python3 scripts/produce_nano.py --status                # done / missing per sample
 python3 scripts/produce_nano.py --condor                # again: resubmits only missing outputs
+python3 scripts/produce_nano.py --condor --signal       # only signal (private MiniAOD on EOS), all masses
+python3 scripts/produce_nano.py --condor --mass 3 5     # only signal with M = 3 and 5 GeV (--bkg: only background)
+python3 scripts/condor_check.py work_nano/condor/*.sub   # failed jobs and why (memory / time / transient / unknown)
+python3 scripts/condor_check.py work_nano/condor/*.sub --resubmit   # memory x1.5, next JobFlavour, or unchanged
+python3 scripts/condor_check.py work_nano/condor/X.sub --cluster 22091874 --output-col 2   # submitted by hand
 
 # 3) fileset
+# signal samples: block "signal:" of config/samples_2024.yaml (eos_dir, dir_glob); make_metadata.py adds one entry
+# per EOS directory (mass from the name). python3 scripts/make_metadata.py --signal   or   --mass 3 5
 python3 scripts/make_fileset.py                         # -> filesets/2024.json
 
 # 4) analysis
