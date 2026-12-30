@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """
 STEP 1: metadata. For every sample in config/samples_<tag>.yaml and every era, find the MiniAOD dataset(s) in
-DAS and store the list of files with their number of events, plus process, cross section and era settings, in
-    metadata/<tag>/<sample>__<era>.json
-Every later step reads only these files (no DAS query at job time).
+DAS and write ONE file, metadata/<tag>.json:
+    {"tag": "2024", "created": ..., "samples": {"<sample>__<era>": {
+        "sample", "era", "process", "is_signal", "xsec_pb", "xsec_note", "lumi_fb",
+        "das_pattern":  the pattern searched,
+        "das_search":   dasgoclient command that lists the datasets,
+        "datasets": [{"name", "nevents", "nfiles", "das_files": dasgoclient command that lists its files}],
+        "nevents", "nfiles", "created"}}}
+The file lists are NOT stored: produce_nano.py runs the "das_files" query when it makes the jobs (locally or
+for condor) and keeps the list in work_nano/filelists/, so jobs are made automatically from this file.
 
 Run on lxplus after cmsenv (gives dasgoclient and PyYAML), with a grid proxy:
     voms-proxy-init -voms cms -rfc -valid 192:00
+    python3 scripts/make_metadata.py --list                   # print what DAS finds, write nothing
     python3 scripts/make_metadata.py                          # all samples, all eras of samples_2024.yaml
-    python3 scripts/make_metadata.py --only TTto2L2Nu --eras 2024
-    python3 scripts/make_metadata.py --list                   # only print the datasets found, write nothing
-    python3 scripts/make_metadata.py --force                  # rewrite files that already exist
+    python3 scripts/make_metadata.py --only TTto2L2Nu         # add / update only these samples
+    python3 scripts/make_metadata.py --force                  # look up again samples already in the file
 """
 import argparse
 import datetime
@@ -23,33 +29,34 @@ from fw import common  # noqa: E402
 
 
 def one(sample, spec, era, era_cfg):
-    """DAS lookup for one sample and era. Returns (metadata dict or None, message)."""
+    """DAS lookup for one sample and era. Returns (metadata entry or None, message)."""
     pattern = spec["das"].format(campaign=era_cfg["campaign"])
     datasets = common.das_datasets(pattern)
     datasets = [d for d in datasets if not any(x in d for x in spec.get("exclude", []))]
     if not datasets:
-        return None, f"{sample:28s} {era:7s} NOTHING in DAS for {pattern}"
-    entries, total = [], 0
+        return None, f"{sample:34s} {era:6s} NOTHING in DAS for {pattern}"
+    entries = []
     for ds in datasets:
-        files = common.das_files_nevents(ds)
-        n = sum(nev for _, nev in files)
-        total += n
-        entries.append({"name": ds, "nevents": n, "files": [{"lfn": l, "nevents": nev} for l, nev in files]})
+        files = common.das_files_nevents(ds)                       # only counted, not stored
+        entries.append({"name": ds, "nevents": sum(n for _, n in files), "nfiles": len(files),
+                        "das_files": f'dasgoclient -query "file dataset={ds}"'})
     meta = {
         "sample": sample,
         "era": era,
         "process": spec.get("process", sample),
         "is_signal": bool(spec.get("is_signal", False)),
         "xsec_pb": spec.get("xsec_pb"),
+        "xsec_note": spec.get("xsec_note", ""),
         "lumi_fb": era_cfg.get("lumi_fb"),
         "das_pattern": pattern,
+        "das_search": f'dasgoclient -query "dataset dataset={pattern}"',
         "datasets": entries,
-        "nfiles": sum(len(e["files"]) for e in entries),
-        "nevents": total,
+        "nevents": sum(e["nevents"] for e in entries),
+        "nfiles": sum(e["nfiles"] for e in entries),
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
     }
-    lines = [f"{sample:28s} {era:7s} {len(datasets)} dataset(s), {meta['nfiles']} files, {total:,} events"]
-    lines += [f"    {e['name']}  ({len(e['files'])} files, {e['nevents']:,} events)" for e in entries]
+    lines = [f"{sample:34s} {era:6s} {len(entries)} dataset(s), {meta['nfiles']} files, {meta['nevents']:,} events"]
+    lines += [f"    {e['name']}  ({e['nfiles']} files, {e['nevents']:,} events)" for e in entries]
     return meta, "\n".join(lines)
 
 
@@ -57,30 +64,31 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--samples", default=os.path.join(common.CONFIG_DIR, "samples_2024.yaml"))
     ap.add_argument("--fw-config", default=None, help="default: config/fw.yaml")
-    ap.add_argument("--out-dir", default=None, help="default: metadata/<tag of the samples file>")
+    ap.add_argument("--out", default=None, help="default: metadata/<tag of the samples file>.json")
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
     ap.add_argument("--eras", nargs="*", default=None, help="default: the eras listed in the samples file")
     ap.add_argument("--jobs", type=int, default=6, help="DAS queries running at the same time")
-    ap.add_argument("--force", action="store_true", help="rewrite metadata files that already exist")
+    ap.add_argument("--force", action="store_true", help="look up again samples that are already in the file")
     ap.add_argument("--list", action="store_true", help="only print what is found, write nothing")
     args = ap.parse_args()
 
     fw = common.load_fw_config(args.fw_config)
     smp = common.load_samples(args.samples)
-    out_dir = args.out_dir or os.path.join(common.METADATA_DIR, common.tag_of(args.samples))
+    tag = common.tag_of(args.samples)
+    out = args.out or common.metadata_file(tag)
     eras = args.eras or smp["eras"]
     for e in eras:
         if e not in fw["eras"]:
             sys.exit(f"era {e} is not defined in fw.yaml (known: {', '.join(fw['eras'])})")
 
+    store = common.load_metadata_file(out)                       # entries already there are kept
     todo = []
     for sample, spec in smp["samples"].items():
         if args.only and not any(o in sample for o in args.only):
             continue
         for era in eras:
-            path = common.metadata_path(out_dir, sample, era)
-            if os.path.exists(path) and not (args.force or args.list):
-                print(f"{sample:28s} {era:7s} exists, kept ({path}; --force to redo)")
+            if f"{sample}__{era}" in store["samples"] and not (args.force or args.list):
+                print(f"{sample:34s} {era:6s} already in {out}, kept (--force to redo)")
                 continue
             todo.append((sample, spec, era))
     print(f"{len(todo)} sample x era to look up in DAS")
@@ -90,7 +98,7 @@ def main():
         try:
             return item, *one(sample, spec, era, fw["eras"][era])
         except RuntimeError as e:
-            return item, None, f"{sample:28s} {era:7s} FAILED: {e}"
+            return item, None, f"{sample:34s} {era:6s} FAILED: {e}"
 
     missing = []
     with ThreadPoolExecutor(max(1, args.jobs)) as pool:
@@ -101,10 +109,13 @@ def main():
                 continue
             if meta["xsec_pb"] is None:
                 print(f"    note: xsec_pb not set for {sample} (the plots will skip it until it is filled)")
-            if not args.list:
-                common.write_json(common.metadata_path(out_dir, sample, era), meta)
+            store["samples"][f"{sample}__{era}"] = meta
     if not args.list:
-        print(f"\nmetadata in {out_dir}")
+        store.update(tag=tag, samples_file=os.path.relpath(os.path.abspath(args.samples), common.FW_DIR),
+                     created=datetime.datetime.now().isoformat(timespec="seconds"))
+        store["samples"] = dict(sorted(store["samples"].items()))
+        common.write_json(out, store)
+        print(f"\n{len(store['samples'])} sample x era in {out}")
     if missing:
         print("not found / failed:\n  " + "\n  ".join(missing))
         sys.exit(1)

@@ -4,7 +4,7 @@ Five steps. Each step reads only the output of the previous one, and each can ru
 **HTCondor** (lxplus). Re-running a step only redoes what is missing.
 
 ```
-config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024/<sample>__<era>.json      (DAS: datasets, files, events)
+config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024.json                       (DAS: datasets, events, DAS queries)
                          ──2 produce_nano.py───> /eos/.../FW/<variant>/<era>/<sample>/*.root (NanoAOD + DispMuon + EXO SV)
                          ──3 make_fileset.py───> filesets/2024_<variant>.json               (coffea fileset + metadata)
                          ──4 run_analysis.py───> outputs/*.coffea                           (cutflow, histograms)
@@ -14,7 +14,7 @@ config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024/<sample>_
 | file | role |
 |---|---|
 | `config/fw.yaml` | output locations, xrootd, analysis environment; per era: DAS campaign, GlobalTag, cmsDriver era, luminosity, triggers |
-| `config/samples_2024.yaml` | samples: DAS pattern, process group, cross section (QCD: add entries here later) |
+| `config/samples_2024.yaml` | background samples of the SV analysis note (Table 8) mapped to 2024: DAS pattern, process, cross section |
 | `fw/common.py` | config, DAS and metadata helpers (standard library + PyYAML) |
 | `scripts/make_metadata.py` | step 1 |
 | `scripts/produce_nano.py` | step 2; uses `../produce_nanoaod*.py` for the NanoAOD content |
@@ -28,8 +28,12 @@ config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024/<sample>_
   `produce_nanoaod.py`. (The 2022 eras are kept in fw.yaml for later; their GlobalTag / era still need checking:
   MiniAOD made before CMSSW 14_2 needs the `run3_nanoAOD_pre142X` modifier.) Run `--local --test` on one file first.
 * `lumi_fb` of each era (LUM POG recommendation) and the triggers.
-* `config/samples_2024.yaml`: the `xsec_pb` of W+jets and DY are `null` (take them from XSDB or GenXSecAnalyzer);
-  the ttbar values are 923.6 pb × W branching fractions.
+* `config/samples_2024.yaml`: the processes are those of the SV analysis note (Table 8, 2018). The Run 3 names
+  marked CHECK are not verified: `make_metadata.py --list` shows what DAS finds; fix the pattern of every sample
+  reported as `NOTHING in DAS`. The cross sections are the note's **13 TeV** values (W and DY divided by 3 for
+  the per-flavour 2024 datasets); replace them with 13.6 TeV values. s-channel and tW single top are `null`
+  (the note gives one number for samples that 2024 splits). The electron-channel QCD (EMEnriched, bcToE) is
+  commented out. FastSim datasets (`FS_`) are excluded.
 
 ## Environments on lxplus
 * **Steps 1–3** (DAS, cmsDriver/cmsRun): a CMSSW ≥ 16_0_9 area (el8, contains the EXO SV code):
@@ -50,7 +54,8 @@ config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024/<sample>_
 ```bash
 # 1) metadata from DAS
 python3 scripts/make_metadata.py --list                 # see what DAS returns, write nothing
-python3 scripts/make_metadata.py                        # all samples, era 2024
+python3 scripts/make_metadata.py                        # all samples, era 2024 -> metadata/2024.json
+python3 scripts/make_metadata.py --only WGtoLNuG --force # after fixing one pattern: redo only that sample
 
 # 2) NanoAOD
 python3 scripts/produce_nano.py --local --test --only TTto2L2Nu --eras 2024   # 1 file, 200 events, here
@@ -82,4 +87,8 @@ python3 scripts/plot.py --input work_ana/condor_2024_base/merged.coffea --filese
 * SV ↔ muon link in the analysis: `DispJetMuonVtx.IVF_muid` is a position in `DispJetMuon`, and `DispJetMuon.idx`
   is the index in `Muon`. The producer only links PF muons with pT > 5 GeV.
 * Normalisation: weight = genWeight × xsec × lumi / Σ genWeight (Σ over all NanoAOD events processed).
+* `metadata/2024.json` stores, per sample, the dataset names, events, number of files and the `dasgoclient`
+  commands (`das_search`, and `das_files` per dataset), not the file lists. Step 2 runs `das_files` itself when it
+  makes the jobs, locally or for condor, and caches the lists in `work_nano/filelists/` so the jobs stay the same
+  for `--status` and resubmission (`--refresh-filelists` asks DAS again).
 * Outputs that already exist are never redone; delete a file to redo it. `--test` outputs go to `<variant>_test/`.

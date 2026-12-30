@@ -21,7 +21,7 @@ from fw import common  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--metadata-dir", default=os.path.join(common.METADATA_DIR, "2024"))
+    ap.add_argument("--metadata", default=common.metadata_file("2024"), help="metadata JSON of step 1")
     ap.add_argument("--fw-config", default=None)
     ap.add_argument("--variant", default="base")
     ap.add_argument("--nano-base", default=None, help="default: settings.nano_out_base of fw.yaml")
@@ -34,19 +34,19 @@ def main():
     fw = common.load_fw_config(args.fw_config)
     base = (args.nano_base or fw["settings"]["nano_out_base"]).rstrip("/")
     prefix = "" if args.no_xrootd else fw["settings"]["eos_xrootd"]
-    tag = os.path.basename(os.path.normpath(args.metadata_dir))
+    tag = os.path.splitext(os.path.basename(args.metadata))[0]
     out = args.out or os.path.join(common.FW_DIR, "filesets", f"{tag}_{args.variant}.json")
 
     fileset, total = {}, 0
     print(f"{'dataset':40s} {'NanoAOD files':>14s} {'MiniAOD files':>14s}")
-    for m in common.read_metadata(args.metadata_dir, args.only, args.eras):
+    for m in common.read_metadata(args.metadata, args.only, args.eras):
         files = sorted(glob.glob(os.path.join(base, args.variant, m["era"], m["sample"], "*.root")))
         key = f"{m['sample']}__{m['era']}"
         print(f"{key:40s} {len(files):14d} {m['nfiles']:14d}")
         if not files:
             continue
         total += len(files)
-        meta = {k: m.get(k) for k in ("sample", "era", "process", "xsec_pb", "lumi_fb", "is_signal", "nevents")}
+        meta = {k: m.get(k) for k in ("sample", "era", "process", "xsec_pb", "xsec_note", "lumi_fb", "is_signal", "nevents")}
         meta["variant"] = args.variant
         meta["n_nano_files"], meta["n_miniaod_files"] = len(files), m["nfiles"]
         fileset[key] = {"files": {prefix + f: "Events" for f in files}, "metadata": meta}

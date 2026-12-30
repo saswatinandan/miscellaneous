@@ -137,7 +137,8 @@ def plan_jobs(meta, args, fw):
     """[(inputs [LFN,...], output path, max events)] for one sample / era."""
     variant_dir = args.variant + ("_test" if args.test else "")      # test outputs never count as finished files
     out_dir = os.path.join(args.out_base.rstrip("/"), variant_dir, meta["era"], meta["sample"])
-    files = [f["lfn"] for ds in meta["datasets"] for f in ds["files"]]
+    cache = os.path.join(args.work_dir, "filelists")               # DAS file lists, asked once per dataset
+    files = [f for ds in meta["datasets"] for f in common.das_file_list(ds["name"], cache, args.refresh_filelists)]
     if args.test:
         files = files[:1]
     elif args.max_files and args.max_files > 0:
@@ -238,7 +239,7 @@ def submit_condor(todo_by_sample, args, fw):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--metadata-dir", default=os.path.join(common.METADATA_DIR, "2024"))
+    ap.add_argument("--metadata", default=common.metadata_file("2024"), help="metadata JSON of step 1")
     ap.add_argument("--fw-config", default=None, help="default: config/fw.yaml")
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
     ap.add_argument("--eras", nargs="*", default=None)
@@ -261,13 +262,15 @@ def main():
     ap.add_argument("--max-retries", type=int, default=3)
     ap.add_argument("--cmssw-dir", default=None, help="CMSSW area for the jobs (default: $CMSSW_BASE)")
     ap.add_argument("--proxy", default=None)
+    ap.add_argument("--refresh-filelists", action="store_true",
+                    help="ask DAS again for the file lists (default: lists cached in <work-dir>/filelists)")
     ap.add_argument("--remake-cfg", action="store_true", help="rewrite the cmsRun configs")
     ap.add_argument("--dry-run", action="store_true", help="print what would be done")
     args = ap.parse_args()
 
     fw = common.load_fw_config(args.fw_config)
     args.out_base = args.out_base or fw["settings"]["nano_out_base"]
-    metas = common.read_metadata(args.metadata_dir, args.only, args.eras)
+    metas = common.read_metadata(args.metadata, args.only, args.eras)
     if args.status:
         status(metas, args, fw)
         return

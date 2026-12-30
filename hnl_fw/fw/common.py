@@ -35,7 +35,7 @@ def load_samples(path):
 
 
 def tag_of(samples_yaml):
-    """'config/samples_2022.yaml' -> '2022' (used for default metadata/fileset names)."""
+    """'config/samples_2024.yaml' -> '2024' (used for default metadata/fileset names)."""
     base = os.path.splitext(os.path.basename(samples_yaml))[0]
     return base[len("samples_"):] if base.startswith("samples_") else base
 
@@ -75,28 +75,47 @@ def das_files_nevents(dataset):
 
 
 # ----------------------------------------------------------------------------------------------- metadata
-def metadata_path(meta_dir, sample, era):
-    return os.path.join(meta_dir, f"{sample}__{era}.json")
+# One JSON per samples file: metadata/<tag>.json = {"tag", "created", "samples": {"<sample>__<era>": entry}}.
+# An entry holds the DAS dataset names with their event / file counts and the dasgoclient commands, not the
+# file lists: those are asked from DAS when jobs are made (das_file_list) and cached in the work directory.
+def metadata_file(tag):
+    return os.path.join(METADATA_DIR, f"{tag}.json")
 
 
-def read_metadata(meta_dir, only=None, eras=None):
-    """All metadata files of a directory (optionally only samples containing `only`, only some eras)."""
-    if not os.path.isdir(meta_dir):
-        sys.exit(f"no metadata directory {meta_dir}: run scripts/make_metadata.py first")
-    out = []
-    for fn in sorted(os.listdir(meta_dir)):
-        if not fn.endswith(".json"):
-            continue
-        with open(os.path.join(meta_dir, fn)) as f:
-            m = json.load(f)
-        if only and not any(o in m["sample"] for o in only):
-            continue
-        if eras and m["era"] not in eras:
-            continue
-        out.append(m)
+def load_metadata_file(path):
+    if not os.path.exists(path):
+        return {"samples": {}}
+    with open(path) as f:
+        return json.load(f)
+
+
+def read_metadata(path, only=None, eras=None):
+    """Entries of a metadata file (optionally only samples containing one of `only`, only some eras)."""
+    if not os.path.exists(path):
+        sys.exit(f"no metadata file {path}: run scripts/make_metadata.py first")
+    out = [m for m in load_metadata_file(path)["samples"].values()
+           if (not only or any(o in m["sample"] for o in only)) and (not eras or m["era"] in eras)]
     if not out:
-        sys.exit(f"no metadata selected in {meta_dir}")
-    return out
+        sys.exit(f"no metadata selected in {path}")
+    return sorted(out, key=lambda m: (m["sample"], m["era"]))
+
+
+def das_file_list(dataset, cache_dir, refresh=False):
+    """LFNs of a dataset from DAS, cached in <cache_dir>/<dataset as file name>.txt so that the job list stays the
+    same between submission, --status and resubmission (delete the cache or use refresh=True to ask DAS again)."""
+    os.makedirs(cache_dir, exist_ok=True)
+    cache = os.path.join(cache_dir, dataset.strip("/").replace("/", "__") + ".txt")
+    if os.path.exists(cache) and not refresh:
+        with open(cache) as f:
+            return [l.strip() for l in f if l.strip()]
+    files = [lfn for lfn, _ in das_files_nevents(dataset)]
+    if not files:
+        raise RuntimeError(f"DAS returned no files for {dataset}")
+    tmp = cache + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("\n".join(files) + "\n")
+    os.replace(tmp, cache)
+    return files
 
 
 def write_json(path, obj):
