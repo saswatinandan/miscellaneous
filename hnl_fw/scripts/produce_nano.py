@@ -5,12 +5,15 @@ metadata (step 1). The NanoAOD content is taken from the repository's produce_na
 options and the same EXTRA_CFG: relaxed mediumId, DispMuon table, EXO SV tables, GenPart vertex for signal);
 only the GlobalTag / era are replaced by the values of config/fw.yaml for each era.
 
-One cmsRun config is made per (era, signal/background) with cmsDriver; input files, output file,
-number of events and threads are given to it at run time (environment variables), so every job uses the same
-config. Output:  <nano_out_base>/<nano_out_layout>/<input file name>  (default layout "{sample}": the same
+--condor: each job sets up CMSSW itself on the worker node (scram project <release>), makes the config there with
+cmsDriver + EXTRA_CFG of produce_nanoaod.py, runs cmsRun and copies the output to EOS; the release is
+eras.<era>.cmssw of fw.yaml, so no CMSSW area / cmsenv is needed to submit.
+--local: one config per (era, signal/background) is made here with the cmsenv of this shell.
+Input files, output file, events and threads are given to the config at run time (environment variables).
+Output:  <nano_out_base>/<nano_out_layout>/<input file name>  (default layout "{sample}": the same
 file name as the MiniAOD, e.g. .../NanoAOD/ZZto4L/0021fe87-5dde-4f84-9bc3-e4bf18c20e97.root)
 
-Run on lxplus after cmsenv in a CMSSW >= 16_0_9 area (el8, e.g. inside cmssw-el8), with a grid proxy:
+Run on lxplus with a grid proxy (--local also needs cmsenv in a CMSSW >= 16_0_9 area, el8):
     python3 scripts/produce_nano.py --status                                  # done / missing per sample
     python3 scripts/produce_nano.py --local --test --only TTto2L2Nu --eras 2024   # 1 file, 200 events, here
     python3 scripts/produce_nano.py --local --workers 4 --only DYto2L          # 4 cmsRun at a time, here
@@ -25,6 +28,7 @@ import argparse
 import hashlib
 import importlib
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -48,27 +52,43 @@ if int(_os.environ.get("FW_NTHREADS", "0")) > 0:
     process.options.numberOfStreams = 0
 '''
 
+# Condor job (one per line of the .jobs file). As in the private MC production scripts, the job sets up
+# CMSSW itself on the worker node (scram project), makes the config there with cmsDriver (command of
+# produce_nanoaod.py), adds EXTRA_CFG (produce_nanoaod.add_extra) and the run-time block, runs cmsRun and
+# copies the output to EOS. Arguments: <comma-separated inputs> <output on /eos> <max events> <threads>
 JOB_SH = """#!/bin/bash
-# one NanoAOD job: arguments <config> <comma-separated inputs> <output on /eos> <max events> <threads>
+set -e
 echo "host: $(hostname)  os: $(cat /etc/redhat-release)  start: $(date)"
 source /cvmfs/cms.cern.ch/cmsset_default.sh
-cd {cmssw}/src && eval $(scramv1 runtime -sh) && cd - > /dev/null || exit 2
-export FW_INPUTS="$2" FW_OUTPUT=nano.root FW_MAXEVENTS="$4" FW_NTHREADS="$5"
-cmsRun "$(basename $1)" > cmsRun.log 2>&1
-rc=$?
-if [ $rc -ne 0 ] || [ ! -s nano.root ]; then
-  echo "cmsRun failed (exit code $rc); last 60 lines of cmsRun.log:"; tail -60 cmsRun.log; exit 1
+# SCRAM_ARCH of the release for this OS (el8), taken from cvmfs
+export SCRAM_ARCH=$(scram list -c {release} | awk '{{print $3}}' | grep -o 'el8_amd64_gcc[0-9]*' | head -1)
+[ -n "$SCRAM_ARCH" ] || {{ echo "{release} not found for el8 on cvmfs"; exit 2; }}
+scram project CMSSW {release}
+cd {release}/src
+eval `scram runtime -sh`
+cd ../..
+
+# cmsRun config, made here on the worker node
+{cmsdriver}
+python3 -c "import sys; sys.path.insert(0, '.'); import produce_nanoaod as p; p.add_extra('{cfg}', gen_vertex={gen_vertex})"
+cat runtime_cfg.py >> {cfg}
+
+export FW_INPUTS="$1" FW_OUTPUT=nano.root FW_MAXEVENTS="$3" FW_NTHREADS="$4"
+if ! cmsRun {cfg} > cmsRun.log 2>&1 || [ ! -s nano.root ]; then
+  echo "cmsRun failed; last 60 lines of cmsRun.log:"; tail -60 cmsRun.log; exit 1
 fi
 # copy to <output>.part and rename when complete: a killed copy never looks like a finished output
-xrdcp -f --nopbar nano.root {eos}"$3".part && xrdfs {eos_host} mv "$3".part "$3" || exit 3
+xrdfs {eos_host} mkdir -p "$(dirname "$2")"
+xrdcp -f --nopbar nano.root {eos}"$2".part
+xrdfs {eos_host} mv "$2".part "$2"
 rm -f nano.root
 echo "end: $(date)"
 """
 
 SUB = """universe                = vanilla
 executable              = {job_sh}
-arguments               = $(cfg) $(inputs) $(output) $(nevents) {threads}
-transfer_input_files    = $(cfg)
+arguments               = $(inputs) $(output) $(nevents) {threads}
+transfer_input_files    = {producer}, {runtime_cfg}
 output                  = {logs}/$(ClusterId).$(ProcId).out
 error                   = {logs}/$(ClusterId).$(ProcId).err
 log                     = {logs}/$(ClusterId).log
@@ -82,9 +102,8 @@ request_cpus            = {threads}
 max_retries             = {retries}
 success_exit_code       = 0
 MY.WantOS               = "el8"
-queue cfg, inputs, output, nevents from {jobs}
+queue inputs, output, nevents from {jobs}
 """
-
 
 def load_producer():
     """The repository's produce_nanoaod.py (gives cms_driver and add_extra)."""
@@ -133,8 +152,7 @@ def make_cfg(args, mod, era, era_cfg, is_signal):
 def plan_jobs(meta, args, fw):
     """[(inputs [LFN,...], output path, max events)] for one sample / era."""
     out_dir = common.nano_dir(fw, args.out_base, meta["sample"], meta["era"], args.test)
-    cache = os.path.join(args.work_dir, "filelists")               # DAS file lists, asked once per dataset
-    files = [f for ds in meta["datasets"] for f in common.das_file_list(ds["name"], cache, args.refresh_filelists)]
+    files = common.sample_file_list(meta, os.path.join(args.work_dir, "filelists.json"), args.refresh_filelists)
     if args.test:
         files = files[:1]
     elif args.max_files and args.max_files > 0:
@@ -191,34 +209,48 @@ def run_local(todo, args, fw):
     print(f"\nlocal: done {ok}, failed {bad}")
 
 
-def submit_condor(todo_by_sample, args, fw):
-    cmssw = os.path.abspath(args.cmssw_dir or os.environ.get("CMSSW_BASE", ""))
-    if not os.path.isdir(cmssw) and not args.dry_run:
-        sys.exit("CMSSW area unknown: do cmsenv first, or give --cmssw-dir")
+def job_release(fw, era):
+    """CMSSW release the condor jobs set up on the worker node: eras.<era>.cmssw of fw.yaml."""
+    release = fw["eras"][era].get("cmssw")
+    if not release:
+        sys.exit(f"set eras.{era}.cmssw (e.g. CMSSW_16_0_9) in fw.yaml: the condor jobs set up that release")
+    return release
+
+
+def submit_condor(todo_by_sample, args, fw, mod):
     proxy = common.find_proxy(args.proxy) if not args.dry_run else "<proxy>"
     eos = fw["settings"]["eos_xrootd"]
     xin = fw["settings"]["xrootd_in"]
     sub_dir = os.path.abspath(os.path.join(args.work_dir, "condor"))
     logs = os.path.join(sub_dir, "logs")
     os.makedirs(logs, exist_ok=True)
-    job_sh = os.path.join(sub_dir, "job.sh")
-    with open(job_sh, "w") as f:
-        f.write(JOB_SH.format(cmssw=cmssw, eos=eos, eos_host=eos.rstrip("/")))
-    os.chmod(job_sh, 0o755)
+    runtime_cfg = os.path.join(sub_dir, "runtime_cfg.py")            # appended to the config on the worker node
+    with open(runtime_cfg, "w") as f:
+        f.write(RUNTIME_CFG)
+    producer = os.path.join(common.REPO_DIR, "produce_nanoaod.py")   # gives add_extra (EXTRA_CFG) on the worker node
 
-    subs = []
-    for key, jobs in todo_by_sample.items():
+    job_scripts, subs = {}, []
+    for key, (m, jobs) in todo_by_sample.items():
+        era, sig = m["era"], bool(m.get("is_signal", False))
+        if (era, sig) not in job_scripts:                            # one job script per era and sample type
+            release = job_release(fw, era)
+            job_sh = os.path.join(sub_dir, f"job_{era}_{'sig' if sig else 'bkg'}.sh")
+            with open(job_sh, "w") as f:
+                f.write(JOB_SH.format(release=release, cfg=CFG_NAME, gen_vertex=sig,
+                                      cmsdriver=shlex.join(driver_command(mod, fw["eras"][era], CFG_NAME)),
+                                      eos=eos, eos_host=eos.rstrip("/")))
+            os.chmod(job_sh, 0o755)
+            job_scripts[(era, sig)] = job_sh
+            print(f"  job script {job_sh}: sets up {release} and makes the config on the worker node")
         jobs_txt = os.path.join(sub_dir, f"{key}.jobs")
         with open(jobs_txt, "w") as f:
-            for cfg, inputs, out, nev in jobs:
-                f.write(f"{cfg} {','.join(xin + l for l in inputs)} {out} {nev}\n")
+            for _, inputs, out, nev in jobs:
+                f.write(f"{','.join(xin + l for l in inputs)} {out} {nev}\n")
         sub = os.path.join(sub_dir, f"{key}.sub")
         with open(sub, "w") as f:
-            f.write(SUB.format(job_sh=job_sh, logs=logs, proxy=proxy, threads=args.threads, flavour=args.job_flavour,
+            f.write(SUB.format(job_sh=job_scripts[(era, sig)], producer=producer, runtime_cfg=runtime_cfg, logs=logs,
+                               proxy=proxy, threads=args.threads, flavour=args.job_flavour,
                                retries=args.max_retries, jobs=jobs_txt))
-        if not args.dry_run:
-            for _, _, out, _ in jobs:                          # output directories must exist before xrdcp
-                os.makedirs(os.path.dirname(out), exist_ok=True)
         subs.append((sub, len(jobs)))
 
     exe = shutil.which("condor_submit")
@@ -255,10 +287,9 @@ def main():
     ap.add_argument("--job-flavour", default="workday",
                     help="espresso 20m, microcentury 1h, longlunch 2h, workday 8h, tomorrow 1d")
     ap.add_argument("--max-retries", type=int, default=3)
-    ap.add_argument("--cmssw-dir", default=None, help="CMSSW area for the jobs (default: $CMSSW_BASE)")
     ap.add_argument("--proxy", default=None)
     ap.add_argument("--refresh-filelists", action="store_true",
-                    help="ask DAS again for the file lists (default: lists cached in <work-dir>/filelists)")
+                    help="ask DAS again for the file lists (default: kept in <work-dir>/filelists.json)")
     ap.add_argument("--remake-cfg", action="store_true", help="rewrite the cmsRun configs")
     ap.add_argument("--dry-run", action="store_true", help="print what would be done")
     args = ap.parse_args()
@@ -277,7 +308,8 @@ def main():
     for m in metas:
         if m["era"] not in fw["eras"]:
             sys.exit(f"era {m['era']} of {m['sample']} not in fw.yaml")
-        cfg = make_cfg(args, mod, m["era"], fw["eras"][m["era"]], m.get("is_signal", False))
+        # --local: config made here with the cmsenv of this shell; --condor: made inside each job
+        cfg = make_cfg(args, mod, m["era"], fw["eras"][m["era"]], m.get("is_signal", False)) if args.local else None
         jobs = []
         for inputs, out, nev in plan_jobs(m, args, fw):
             if os.path.exists(out):
@@ -286,15 +318,15 @@ def main():
             jobs.append((cfg, inputs, out, nev))
         print(f"{m['sample']:28s} {m['era']:7s} {len(jobs)} job(s) to run")
         if jobs:
-            todo_by_sample[f"{m['sample']}__{m['era']}"] = jobs
-    n_todo = sum(len(j) for j in todo_by_sample.values())
+            todo_by_sample[f"{m['sample']}__{m['era']}"] = (m, jobs)
+    n_todo = sum(len(jobs) for _, jobs in todo_by_sample.values())
     print(f"{n_todo} job(s) to run, {n_done} output(s) already done")
     if not n_todo or args.dry_run:
         return
     if args.local:
-        run_local([j for jobs in todo_by_sample.values() for j in jobs], args, fw)
+        run_local([j for _, jobs in todo_by_sample.values() for j in jobs], args, fw)
     else:
-        submit_condor(todo_by_sample, args, fw)
+        submit_condor(todo_by_sample, args, fw, mod)
 
 
 if __name__ == "__main__":

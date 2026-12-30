@@ -43,7 +43,10 @@ config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024.json     
   voms-proxy-init -voms cms -rfc -valid 192:00
   ```
   `condor_submit` is not available inside `cmssw-el8`: write the submit files there (`--no-submit`), then leave the
-  container and submit the printed `.sub` files (they request el8 for the jobs).
+  container and submit the printed `.sub` files.
+* **NanoAOD condor jobs** set up CMSSW themselves on the worker node (`scram project <release>`, cmsDriver +
+  `EXTRA_CFG` of `produce_nanoaod.py`, cmsRun, copy to EOS); no CMSSW area or cmsenv is needed to submit. The
+  release is `eras.<era>.cmssw` in `fw.yaml` (`CMSSW_16_0_9`). `--local` still needs cmsenv in your shell.
 * **Steps 4–5** (coffea): a python with coffea, hist, pyyaml, matplotlib, once:
   ```bash
   python3 -m venv ~/hnlvenv && source ~/hnlvenv/bin/activate && pip install coffea hist pyyaml matplotlib
@@ -88,8 +91,11 @@ python3 scripts/plot.py --input work_ana/condor_2024/merged.coffea --fileset fil
 * Normalisation: weight = genWeight × xsec × lumi / Σ genWeight (Σ over all NanoAOD events processed).
 * `metadata/2024.json` stores, per sample, the dataset names, events, number of files and the `dasgoclient`
   commands (`das_search`, and `das_files` per dataset), not the file lists. Step 2 runs `das_files` itself when it
-  makes the jobs, locally or for condor, and caches the lists in `work_nano/filelists/` so the jobs stay the same
-  for `--status` and resubmission (`--refresh-filelists` asks DAS again).
+  makes the jobs, locally or for condor, and keeps the lists of all samples in one file, `work_nano/filelists.json`,
+  so the jobs stay the same for `--status` and resubmission (`--refresh-filelists` asks DAS again).
+* Several datasets for one sample (main, `_ext1`, ...): only the one with the most events is used
+  (`dataset_choice: largest` in `samples_2024.yaml`; `all` adds them all). The others are listed in the metadata
+  under `not_used_datasets`.
 * Outputs that already exist are never redone; delete a file to redo it. `--test` outputs go to `<nano_out_base>/test/<sample>/`.
 * NanoAOD file = same name as its MiniAOD input, in `<nano_out_base>/<nano_out_layout>/` (default layout `{sample}`, e.g.
   `.../NanoAOD/ZZto4L/0021fe87-5dde-4f84-9bc3-e4bf18c20e97.root`). Before producing a second era, set

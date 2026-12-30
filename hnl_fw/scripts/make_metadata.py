@@ -8,8 +8,10 @@ DAS and write ONE file, metadata/<tag>.json:
         "das_search":   dasgoclient command that lists the datasets,
         "datasets": [{"name", "nevents", "nfiles", "das_files": dasgoclient command that lists its files}],
         "nevents", "nfiles", "created"}}}
-The file lists are NOT stored: produce_nano.py runs the "das_files" query when it makes the jobs (locally or
-for condor) and keeps the list in work_nano/filelists/, so jobs are made automatically from this file.
+If DAS has several datasets for a sample (main, _ext1, ...), only the one with the most events is used
+(dataset_choice: largest, the default in the samples file; "all" adds them all); the others are listed under
+"not_used_datasets". The file lists are NOT stored: produce_nano.py runs the "das_files" query when it makes the
+jobs (locally or for condor) and keeps all lists in one file, work_nano/filelists.json.
 
 Run on lxplus after cmsenv (gives dasgoclient and PyYAML), with a grid proxy:
     voms-proxy-init -voms cms -rfc -valid 192:00
@@ -28,8 +30,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fw import common  # noqa: E402
 
 
-def one(sample, spec, era, era_cfg):
-    """DAS lookup for one sample and era. Returns (metadata entry or None, message)."""
+def one(sample, spec, era, era_cfg, choice):
+    """DAS lookup for one sample and era. Returns (metadata entry or None, message).
+    choice "largest": of several datasets (main, _ext1, ...) only the one with the most events is used;
+    choice "all": all of them are added to the sample."""
     pattern = spec["das"].format(campaign=era_cfg["campaign"])
     datasets = common.das_datasets(pattern)
     datasets = [d for d in datasets if not any(x in d for x in spec.get("exclude", []))]
@@ -40,6 +44,11 @@ def one(sample, spec, era, era_cfg):
         files = common.das_files_nevents(ds)                       # only counted, not stored
         entries.append({"name": ds, "nevents": sum(n for _, n in files), "nfiles": len(files),
                         "das_files": f'dasgoclient -query "file dataset={ds}"'})
+    dropped = []
+    if choice == "largest" and len(entries) > 1:
+        best = max(entries, key=lambda e: e["nevents"])
+        dropped = [{"name": e["name"], "nevents": e["nevents"], "nfiles": e["nfiles"]} for e in entries if e is not best]
+        entries = [best]
     meta = {
         "sample": sample,
         "era": era,
@@ -50,13 +59,16 @@ def one(sample, spec, era, era_cfg):
         "lumi_fb": era_cfg.get("lumi_fb"),
         "das_pattern": pattern,
         "das_search": f'dasgoclient -query "dataset dataset={pattern}"',
+        "dataset_choice": choice,
         "datasets": entries,
+        "not_used_datasets": dropped,
         "nevents": sum(e["nevents"] for e in entries),
         "nfiles": sum(e["nfiles"] for e in entries),
         "created": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     lines = [f"{sample:34s} {era:6s} {len(entries)} dataset(s), {meta['nfiles']} files, {meta['nevents']:,} events"]
     lines += [f"    {e['name']}  ({e['nfiles']} files, {e['nevents']:,} events)" for e in entries]
+    lines += [f"    not used: {e['name']}  ({e['nfiles']} files, {e['nevents']:,} events)" for e in dropped]
     return meta, "\n".join(lines)
 
 
@@ -81,6 +93,10 @@ def main():
         if e not in fw["eras"]:
             sys.exit(f"era {e} is not defined in fw.yaml (known: {', '.join(fw['eras'])})")
 
+    default_choice = smp.get("dataset_choice", "largest")
+    for name, spec in smp["samples"].items():
+        if spec.get("dataset_choice", default_choice) not in ("largest", "all"):
+            sys.exit(f"{name}: dataset_choice must be 'largest' or 'all'")
     store = common.load_metadata_file(out)                       # entries already there are kept
     todo = []
     for sample, spec in smp["samples"].items():
@@ -96,7 +112,7 @@ def main():
     def work(item):
         sample, spec, era = item
         try:
-            return item, *one(sample, spec, era, fw["eras"][era])
+            return item, *one(sample, spec, era, fw["eras"][era], spec.get("dataset_choice", default_choice))
         except RuntimeError as e:
             return item, None, f"{sample:34s} {era:6s} FAILED: {e}"
 

@@ -1,5 +1,6 @@
 """Shared helpers: configuration, DAS queries, metadata files, small utilities. Standard library + PyYAML only
 (both come with cmsenv, so every script that runs next to CMSSW can import this)."""
+import datetime
 import json
 import os
 import re
@@ -100,21 +101,31 @@ def read_metadata(path, only=None, eras=None):
     return sorted(out, key=lambda m: (m["sample"], m["era"]))
 
 
-def das_file_list(dataset, cache_dir, refresh=False):
-    """LFNs of a dataset from DAS, cached in <cache_dir>/<dataset as file name>.txt so that the job list stays the
-    same between submission, --status and resubmission (delete the cache or use refresh=True to ask DAS again)."""
-    os.makedirs(cache_dir, exist_ok=True)
-    cache = os.path.join(cache_dir, dataset.strip("/").replace("/", "__") + ".txt")
-    if os.path.exists(cache) and not refresh:
-        with open(cache) as f:
-            return [l.strip() for l in f if l.strip()]
-    files = [lfn for lfn, _ in das_files_nevents(dataset)]
-    if not files:
-        raise RuntimeError(f"DAS returned no files for {dataset}")
-    tmp = cache + ".tmp"
-    with open(tmp, "w") as f:
-        f.write("\n".join(files) + "\n")
-    os.replace(tmp, cache)
+_FILELISTS = {}          # path -> contents of a file-list JSON already read in this run
+
+
+def sample_file_list(meta, path, refresh=False):
+    """Input files (LFNs) of one sample / era. All samples share ONE file, `path` (work_nano/filelists.json):
+        {"<sample>__<era>": {"datasets": [...], "nfiles": N, "created": ..., "files": [LFN, ...]}, ...}
+    DAS is asked only for a sample that is not in the file yet, whose datasets changed in the metadata, or with
+    refresh=True; so the job list stays the same between submission, --status and resubmission."""
+    if path not in _FILELISTS:
+        _FILELISTS[path] = load_metadata_file(path).get("samples", {}) if os.path.exists(path) else {}
+    lists = _FILELISTS[path]
+    key = f"{meta['sample']}__{meta['era']}"
+    names = [ds["name"] for ds in meta["datasets"]]
+    entry = lists.get(key)
+    if entry and entry.get("datasets") == names and not refresh:
+        return entry["files"]
+    files = []
+    for ds in names:
+        got = [lfn for lfn, _ in das_files_nevents(ds)]
+        if not got:
+            raise RuntimeError(f"DAS returned no files for {ds}")
+        files += got
+    lists[key] = {"datasets": names, "nfiles": len(files),
+                  "created": datetime.datetime.now().isoformat(timespec="seconds"), "files": files}
+    write_json(path, {"samples": dict(sorted(lists.items()))})
     return files
 
 

@@ -17,6 +17,7 @@ eras:
     campaign: "RunIII2024Summer24MiniAODv6"              # processed-dataset prefix of the MiniAOD in DAS
     conditions: "150X_mcRun3_2024_realistic_v2"          # same as produce_nanoaod.py
     era: "Run3_2024"                                     # same as produce_nanoaod.py
+    cmssw: "CMSSW_16_0_9"                                # release the condor jobs set up on the worker node
     lumi_fb: 109.08                                      # CHECK with the LUM POG recommendation (2024 golden)
     triggers: ["HLT_IsoMu24"]
   # 2022 kept for later use (run with a samples_2022.yaml that lists eras 2022 / 2022EE)
