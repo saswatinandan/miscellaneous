@@ -7,12 +7,12 @@ Needs a python with coffea, hist and pyyaml (NOT the cmsenv python), e.g. once o
 and a grid proxy to read the files with xrootd.
 
 Local, in parallel (--workers processes, one chunk of --chunksize events each):
-    python3 scripts/run_analysis.py --fileset filesets/2024_base.json --workers 8
-    python3 scripts/run_analysis.py --fileset filesets/2024_base.json --only TTto2L2Nu --maxchunks 2   # quick test
+    python3 scripts/run_analysis.py --fileset filesets/2024.json --workers 8
+    python3 scripts/run_analysis.py --fileset filesets/2024.json --only TTto2L2Nu --maxchunks 2   # quick test
 HTCondor (the fileset is split into jobs of --files-per-job files; each job runs this script with --workers 1):
-    python3 scripts/run_analysis.py --fileset filesets/2024_base.json --condor --files-per-job 10
-    python3 scripts/run_analysis.py --resubmit work_ana/condor_2024_base   # jobs that left no output
-    python3 scripts/run_analysis.py --merge work_ana/condor_2024_base      # when the jobs are done
+    python3 scripts/run_analysis.py --fileset filesets/2024.json --condor --files-per-job 10
+    python3 scripts/run_analysis.py --resubmit work_ana/condor_2024   # jobs that left no output
+    python3 scripts/run_analysis.py --merge work_ana/condor_2024      # when the jobs are done
 Output: a .coffea file (coffea.util.save) with sumw, cutflow and histograms; plot it with scripts/plot.py.
 """
 import argparse

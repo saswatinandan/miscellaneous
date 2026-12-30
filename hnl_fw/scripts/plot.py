@@ -6,8 +6,8 @@ Each dataset (<sample>__<era>) is scaled to  xsec_pb * 1000 * lumi_fb / sumw  (x
 metadata) and the eras are added; samples are grouped by process (ttbar, wjets, dy, ...) and stacked.
 Datasets with xsec_pb = null are left out (a warning is printed).
 
-    python3 scripts/plot.py --input outputs/hnl.coffea --fileset filesets/2024_base.json
-    python3 scripts/plot.py --input work_ana/condor_2024_base/merged.coffea --fileset filesets/2024_base.json --log
+    python3 scripts/plot.py --input outputs/hnl.coffea --fileset filesets/2024.json
+    python3 scripts/plot.py --input work_ana/condor_2024/merged.coffea --fileset filesets/2024.json --log
 Output: plots/<histogram>.png and the yields table on the screen.
 """
 import argparse

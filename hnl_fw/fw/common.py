@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 FW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # .../hnl_fw
-REPO_DIR = os.path.dirname(FW_DIR)                                         # repository root (produce_nanoaod*.py)
+REPO_DIR = os.path.dirname(FW_DIR)                                         # repository root (produce_nanoaod.py)
 CONFIG_DIR = os.path.join(FW_DIR, "config")
 METADATA_DIR = os.path.join(FW_DIR, "metadata")
 
@@ -127,6 +127,14 @@ def write_json(path, obj):
 
 
 # ----------------------------------------------------------------------------------------------- misc
+def nano_dir(fw, base, sample, era, test=False):
+    """Folder of a sample's NanoAOD: <base>/<nano_out_layout>; --test outputs go to <base>/test/... so that they
+    are never taken for finished files."""
+    layout = fw["settings"].get("nano_out_layout", "{sample}")
+    sub = layout.format(sample=sample, era=era)
+    return os.path.join(base.rstrip("/"), "test", sub) if test else os.path.join(base.rstrip("/"), sub)
+
+
 def find_proxy(path=None):
     """Grid proxy: --proxy, else $X509_USER_PROXY, else /tmp/x509up_u<uid>. A copy in ~/private is returned
     (condor jobs read it from there; /tmp is not visible to them)."""

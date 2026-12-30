@@ -4,7 +4,11 @@
 settings:
   xrootd_in: "root://cms-xrd-global.cern.ch/"     # redirector used to read the MiniAOD files listed in DAS
   eos_xrootd: "root://eoscms.cern.ch/"           # used by batch jobs to write to /eos/cms
-  nano_out_base: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD/FW"   # NanoAOD: <base>/<variant>/<era>/<sample>/
+  nano_out_base: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD"
+  # NanoAOD folder of a sample = <nano_out_base>/<nano_out_layout>; the file keeps the MiniAOD file name.
+  # Fields: {sample} {era}. With only {sample}, outputs of different eras go to the same folder: use
+  # "{era}/{sample}" before producing a second era.
+  nano_out_layout: "{sample}"
   # shell line(s) that give a python with coffea, hist, pyyaml (used by the analysis condor jobs)
   analysis_env: "source $HOME/hnlvenv/bin/activate"
 

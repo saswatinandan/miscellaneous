@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
 STEP 2: MiniAOD -> NanoAOD with the displaced-muon ID and the EXO displaced SV tables, for every sample in the
-metadata (step 1). The NanoAOD content is taken from the repository's produce_nanoaod*.py (same cmsDriver
+metadata (step 1). The NanoAOD content is taken from the repository's produce_nanoaod.py (same cmsDriver
 options and the same EXTRA_CFG: relaxed mediumId, DispMuon table, EXO SV tables, GenPart vertex for signal);
 only the GlobalTag / era are replaced by the values of config/fw.yaml for each era.
 
-Variants (--variant): base -> produce_nanoaod.py, AN_step2 -> produce_nanoaod_AN_step2.py (AN IVF settings),
-AN_step3 -> produce_nanoaod_AN_step3.py (+ AN muon-SV link, needs the CMSSW patch, see that script).
-
-One cmsRun config is made per (variant, era, signal/background) with cmsDriver; input files, output file,
+One cmsRun config is made per (era, signal/background) with cmsDriver; input files, output file,
 number of events and threads are given to it at run time (environment variables), so every job uses the same
-config. Output:  <nano_out_base>/<variant>/<era>/<sample>/<input file name>_NanoAOD.root
+config. Output:  <nano_out_base>/<nano_out_layout>/<input file name>  (default layout "{sample}": the same
+file name as the MiniAOD, e.g. .../NanoAOD/ZZto4L/0021fe87-5dde-4f84-9bc3-e4bf18c20e97.root)
 
 Run on lxplus after cmsenv in a CMSSW >= 16_0_9 area (el8, e.g. inside cmssw-el8), with a grid proxy:
     python3 scripts/produce_nano.py --status                                  # done / missing per sample
@@ -36,7 +34,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fw import common  # noqa: E402
 
-VARIANTS = {"base": "produce_nanoaod", "AN_step2": "produce_nanoaod_AN_step2", "AN_step3": "produce_nanoaod_AN_step3"}
 CFG_NAME = "nano_cfg.py"
 
 RUNTIME_CFG = '''
@@ -89,14 +86,14 @@ queue cfg, inputs, output, nevents from {jobs}
 """
 
 
-def load_variant(name):
-    """The repository's produce_nanoaod*.py module of this variant (gives cms_driver and add_extra)."""
+def load_producer():
+    """The repository's produce_nanoaod.py (gives cms_driver and add_extra)."""
     sys.path.insert(0, common.REPO_DIR)
-    return importlib.import_module(VARIANTS[name])
+    return importlib.import_module("produce_nanoaod")
 
 
 def driver_command(mod, era_cfg, cfg_path):
-    """cmsDriver command of the variant with GlobalTag / era of this era and our config file name."""
+    """cmsDriver command of produce_nanoaod.py with GlobalTag / era of this era and our config file name."""
     cmd = list(mod.cms_driver(["file:placeholder.root"], -1))
     replace = {"--conditions": era_cfg["conditions"], "--era": era_cfg["era"], "--python_filename": CFG_NAME,
                "--fileout": "file:nano.root"}
@@ -111,8 +108,8 @@ def driver_command(mod, era_cfg, cfg_path):
 
 
 def make_cfg(args, mod, era, era_cfg, is_signal):
-    """Write (once) the cmsRun config for this variant / era / sample type; returns its path."""
-    d = os.path.abspath(os.path.join(args.work_dir, "cfg", f"{args.variant}_{era}_{'sig' if is_signal else 'bkg'}"))
+    """Write (once) the cmsRun config for this era / sample type; returns its path."""
+    d = os.path.abspath(os.path.join(args.work_dir, "cfg", f"{era}_{'sig' if is_signal else 'bkg'}"))
     cfg = os.path.join(d, CFG_NAME)
     if os.path.exists(cfg) and not args.remake_cfg:
         return cfg
@@ -135,8 +132,7 @@ def make_cfg(args, mod, era, era_cfg, is_signal):
 
 def plan_jobs(meta, args, fw):
     """[(inputs [LFN,...], output path, max events)] for one sample / era."""
-    variant_dir = args.variant + ("_test" if args.test else "")      # test outputs never count as finished files
-    out_dir = os.path.join(args.out_base.rstrip("/"), variant_dir, meta["era"], meta["sample"])
+    out_dir = common.nano_dir(fw, args.out_base, meta["sample"], meta["era"], args.test)
     cache = os.path.join(args.work_dir, "filelists")               # DAS file lists, asked once per dataset
     files = [f for ds in meta["datasets"] for f in common.das_file_list(ds["name"], cache, args.refresh_filelists)]
     if args.test:
@@ -149,7 +145,7 @@ def plan_jobs(meta, args, fw):
         if base in used:                     # same file name in two datasets of the sample (e.g. an extension)
             base += "_" + hashlib.md5(group[0].encode()).hexdigest()[:8]
         used.add(base)
-        name = f"{base}_NanoAOD.root" if len(group) == 1 else f"{base}_plus{len(group) - 1}_NanoAOD.root"
+        name = f"{base}.root" if len(group) == 1 else f"{base}_plus{len(group) - 1}.root"   # same name as the input
         jobs.append((group, os.path.join(out_dir, name), 200 if args.test else args.max_events))
     return jobs
 
@@ -168,8 +164,8 @@ def run_local(todo, args, fw):
 
     def one(job):
         cfg, inputs, out, nev = job
-        variant, era, sample = out.split("/")[-4:-1]                # unique work area per output file
-        work = os.path.abspath(os.path.join(args.work_dir, "local", variant, era, sample, os.path.basename(out)[:-5]))
+        rel = os.path.relpath(out, args.out_base)[:-5]              # unique work area per output file
+        work = os.path.abspath(os.path.join(args.work_dir, "local", rel))
         os.makedirs(work, exist_ok=True)
         env = dict(os.environ, FW_INPUTS=",".join(xin + l for l in inputs), FW_OUTPUT="nano.root",
                    FW_MAXEVENTS=str(nev), FW_NTHREADS=str(args.threads))
@@ -243,7 +239,6 @@ def main():
     ap.add_argument("--fw-config", default=None, help="default: config/fw.yaml")
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
     ap.add_argument("--eras", nargs="*", default=None)
-    ap.add_argument("--variant", choices=sorted(VARIANTS), default="base")
     ap.add_argument("--out-base", default=None, help="default: settings.nano_out_base of fw.yaml")
     ap.add_argument("--work-dir", default="work_nano", help="configs, local work areas, condor files and logs")
     ap.add_argument("--files-per-job", type=int, default=1)
@@ -277,7 +272,7 @@ def main():
     if not (args.local or args.condor):
         sys.exit("choose --local, --condor or --status")
 
-    mod = load_variant(args.variant)
+    mod = load_producer()
     todo_by_sample, n_done = {}, 0
     for m in metas:
         if m["era"] not in fw["eras"]:
@@ -291,7 +286,7 @@ def main():
             jobs.append((cfg, inputs, out, nev))
         print(f"{m['sample']:28s} {m['era']:7s} {len(jobs)} job(s) to run")
         if jobs:
-            todo_by_sample[f"{m['sample']}__{m['era']}__{args.variant}"] = jobs
+            todo_by_sample[f"{m['sample']}__{m['era']}"] = jobs
     n_todo = sum(len(j) for j in todo_by_sample.values())
     print(f"{n_todo} job(s) to run, {n_done} output(s) already done")
     if not n_todo or args.dry_run:
