@@ -147,7 +147,8 @@ def main():
     ap.add_argument("--force", action="store_true", help="look up again samples that are already in the file")
     ap.add_argument("--list", action="store_true", help="only print what is found, write nothing")
     ap.add_argument("--signal", action="store_true", help="only the signal samples (EOS)")
-    ap.add_argument("--bkg", action="store_true", help="only the background samples (DAS)")
+    ap.add_argument("--bkg", action="store_true",
+                    help="the background samples (DAS); alone: only background, with --signal / --mass: both")
     ap.add_argument("--mass", type=float, nargs="*", default=None,
                     help="only signal samples with these HNL masses in GeV (e.g. --mass 3 5 8); default: all masses")
     ap.add_argument("--no-signal-events", action="store_true", help="do not count the signal events (faster)")
@@ -167,8 +168,9 @@ def main():
         if spec.get("dataset_choice", default_choice) not in ("largest", "all"):
             sys.exit(f"{name}: dataset_choice must be 'largest' or 'all'")
     store = common.load_metadata_file(out)                       # entries already there are kept
-    do_signal = "signal" in smp and not args.bkg
-    do_bkg = not (args.signal or args.mass)
+    kind = common.sample_kind(args.signal, args.bkg, args.mass)   # nothing given = signal + background
+    do_signal = "signal" in smp and kind in (None, "signal")
+    do_bkg = kind in (None, "bkg")
     todo = []
     for sample, spec in (smp["samples"].items() if do_bkg else []):
         if args.only and not any(o in sample for o in args.only):

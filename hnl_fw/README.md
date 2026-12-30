@@ -68,7 +68,9 @@ python3 scripts/produce_nano.py --condor --no-submit    # one job per MiniAOD fi
 python3 scripts/produce_nano.py --status                # done / missing per sample
 python3 scripts/produce_nano.py --condor                # again: resubmits only missing outputs
 python3 scripts/produce_nano.py --condor --signal       # only signal (private MiniAOD on EOS), all masses
-python3 scripts/produce_nano.py --condor --mass 3 5     # only signal with M = 3 and 5 GeV (--bkg: only background)
+python3 scripts/produce_nano.py --condor --mass 3 5     # only signal with M = 3 and 5 GeV
+python3 scripts/produce_nano.py --condor --bkg          # only background (--bkg --mass 3: background + M = 3 GeV)
+# same options in make_metadata.py and make_fileset.py; none of --signal / --bkg / --mass = signal + background
 python3 scripts/condor_check.py work_nano/condor/*.sub   # failed jobs and why (memory / time / transient / unknown)
 python3 scripts/condor_check.py work_nano/condor/*.sub --resubmit   # memory x1.5, next JobFlavour, or unchanged
 python3 scripts/condor_check.py work_nano/condor/X.sub --cluster 22091874 --output-col 2   # submitted by hand

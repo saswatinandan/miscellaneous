@@ -23,6 +23,7 @@ Run on lxplus with a grid proxy (--local also needs cmsenv in a CMSSW >= 16_0_9 
     python3 scripts/produce_nano.py --condor --signal                         # only signal (EOS), all masses
     python3 scripts/produce_nano.py --condor --mass 3 5                       # only signal with M = 3 and 5 GeV
     python3 scripts/produce_nano.py --condor --bkg                            # only background
+    python3 scripts/produce_nano.py --condor --bkg --mass 3                   # background + signal M = 3 GeV
 Re-running the same command only redoes outputs that do not exist yet (failed or missing jobs).
 condor_submit is not available inside cmssw-el8: there use --no-submit, leave the container and submit the
 printed .sub files.
@@ -277,7 +278,8 @@ def main():
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
     ap.add_argument("--eras", nargs="*", default=None)
     ap.add_argument("--signal", action="store_true", help="only the signal samples (MiniAOD on EOS)")
-    ap.add_argument("--bkg", action="store_true", help="only the background samples (DAS)")
+    ap.add_argument("--bkg", action="store_true",
+                    help="the background samples (DAS); alone: only background, with --signal / --mass: both")
     ap.add_argument("--mass", type=float, nargs="*", default=None,
                     help="only signal samples with these HNL masses in GeV, e.g. --mass 3 5 8 (default: all masses)")
     ap.add_argument("--out-base", default=None, help="default: settings.nano_out_base of fw.yaml")
@@ -305,9 +307,7 @@ def main():
 
     fw = common.load_fw_config(args.fw_config)
     args.out_base = args.out_base or fw["settings"]["nano_out_base"]
-    if args.signal and args.bkg:
-        sys.exit("--signal and --bkg together = everything: give neither")
-    kind = "signal" if (args.signal or args.mass) else "bkg" if args.bkg else None
+    kind = common.sample_kind(args.signal, args.bkg, args.mass)   # nothing given = signal + background
     metas = common.read_metadata(args.metadata, args.only, args.eras, args.mass, kind)
     if args.status:
         status(metas, args, fw)

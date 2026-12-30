@@ -98,7 +98,7 @@ def sample_mass(name):
 
 def select(m, only=None, eras=None, masses=None, kind=None):
     """True if metadata entry m passes the selection. kind: None (all), "signal" or "bkg". masses: list of GeV;
-    if given, only signal samples with one of these masses pass (background is dropped)."""
+    if given, signal samples pass only with one of these masses (background is decided by kind alone)."""
     if only and not any(o in m["sample"] for o in only):
         return False
     if eras and m["era"] not in eras:
@@ -106,10 +106,19 @@ def select(m, only=None, eras=None, masses=None, kind=None):
     sig = bool(m.get("is_signal"))
     if kind == "signal" and not sig or kind == "bkg" and sig:
         return False
-    if masses:
+    if masses and sig:
         mass = m.get("mass")
-        return sig and mass is not None and any(abs(mass - x) < 1e-6 for x in masses)
+        return mass is not None and any(abs(mass - x) < 1e-6 for x in masses)
     return True
+
+
+def sample_kind(signal=False, bkg=False, masses=None):
+    """Which samples to run from the --signal / --bkg / --mass options:
+    none given -> both; --signal or --mass -> signal only; --bkg -> background only; --bkg with --signal or --mass
+    -> both (signal with the given masses). Returns None (both), "signal" or "bkg"."""
+    want_sig = bool(signal or masses) or not bkg
+    want_bkg = bool(bkg) or not (signal or masses)
+    return None if (want_sig and want_bkg) else "signal" if want_sig else "bkg"
 
 
 def read_metadata(path, only=None, eras=None, masses=None, kind=None):
