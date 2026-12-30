@@ -1,0 +1,85 @@
+# hnl_fw: MiniAOD → NanoAOD (displaced ID + SV) → coffea analysis, 2024
+
+Five steps. Each step reads only the output of the previous one, and each can run **locally in parallel** or on
+**HTCondor** (lxplus). Re-running a step only redoes what is missing.
+
+```
+config/samples_2024.yaml ──1 make_metadata.py──> metadata/2024/<sample>__<era>.json      (DAS: datasets, files, events)
+                         ──2 produce_nano.py───> /eos/.../FW/<variant>/<era>/<sample>/*.root (NanoAOD + DispMuon + EXO SV)
+                         ──3 make_fileset.py───> filesets/2024_<variant>.json               (coffea fileset + metadata)
+                         ──4 run_analysis.py───> outputs/*.coffea                           (cutflow, histograms)
+                         ──5 plot.py───────────> plots/*.png + yields                       (normalised to xsec x lumi)
+```
+
+| file | role |
+|---|---|
+| `config/fw.yaml` | output locations, xrootd, analysis environment; per era: DAS campaign, GlobalTag, cmsDriver era, luminosity, triggers |
+| `config/samples_2024.yaml` | samples: DAS pattern, process group, cross section (QCD: add entries here later) |
+| `fw/common.py` | config, DAS and metadata helpers (standard library + PyYAML) |
+| `scripts/make_metadata.py` | step 1 |
+| `scripts/produce_nano.py` | step 2; uses `../produce_nanoaod*.py` for the NanoAOD content |
+| `scripts/make_fileset.py` | step 3 |
+| `analysis/processor.py` | coffea processor (selection, histograms) |
+| `scripts/run_analysis.py` | step 4 (local parallel, or condor split / resubmit / merge) |
+| `scripts/plot.py` | step 5 |
+
+## Before the first production: CHECK these
+* `config/fw.yaml`, era 2024: GlobalTag `150X_mcRun3_2024_realistic_v2` and `--era Run3_2024`, the same as
+  `produce_nanoaod.py`. (The 2022 eras are kept in fw.yaml for later; their GlobalTag / era still need checking:
+  MiniAOD made before CMSSW 14_2 needs the `run3_nanoAOD_pre142X` modifier.) Run `--local --test` on one file first.
+* `lumi_fb` of each era (LUM POG recommendation) and the triggers.
+* `config/samples_2024.yaml`: the `xsec_pb` of W+jets and DY are `null` (take them from XSDB or GenXSecAnalyzer);
+  the ttbar values are 923.6 pb × W branching fractions.
+
+## Environments on lxplus
+* **Steps 1–3** (DAS, cmsDriver/cmsRun): a CMSSW ≥ 16_0_9 area (el8, contains the EXO SV code):
+  ```bash
+  cmssw-el8
+  cd <CMSSW_16_0_X>/src && cmsenv && cd -
+  voms-proxy-init -voms cms -rfc -valid 192:00
+  ```
+  `condor_submit` is not available inside `cmssw-el8`: write the submit files there (`--no-submit`), then leave the
+  container and submit the printed `.sub` files (they request el8 for the jobs).
+* **Steps 4–5** (coffea): a python with coffea, hist, pyyaml, matplotlib, once:
+  ```bash
+  python3 -m venv ~/hnlvenv && source ~/hnlvenv/bin/activate && pip install coffea hist pyyaml matplotlib
+  ```
+  The analysis condor jobs run `settings.analysis_env` of `fw.yaml` (default: this venv).
+
+## Running (from the hnl_fw directory)
+```bash
+# 1) metadata from DAS
+python3 scripts/make_metadata.py --list                 # see what DAS returns, write nothing
+python3 scripts/make_metadata.py                        # all samples, era 2024
+
+# 2) NanoAOD
+python3 scripts/produce_nano.py --local --test --only TTto2L2Nu --eras 2024   # 1 file, 200 events, here
+python3 scripts/produce_nano.py --local --workers 4 --only DYto2Mu # 4 cmsRun at a time, here
+python3 scripts/produce_nano.py --condor --no-submit    # one job per MiniAOD file, all samples
+python3 scripts/produce_nano.py --status                # done / missing per sample
+python3 scripts/produce_nano.py --condor                # again: resubmits only missing outputs
+#    --variant AN_step2 | AN_step3 for the AN IVF settings (AN_step3 needs the CMSSW patch, see that script)
+
+# 3) fileset
+python3 scripts/make_fileset.py                         # -> filesets/2024_base.json
+
+# 4) analysis
+python3 scripts/run_analysis.py --fileset filesets/2024_base.json --only TTto2L2Nu --maxchunks 2   # quick test
+python3 scripts/run_analysis.py --fileset filesets/2024_base.json --workers 8                     # local, 8 processes
+python3 scripts/run_analysis.py --fileset filesets/2024_base.json --condor --files-per-job 10     # condor
+python3 scripts/run_analysis.py --resubmit work_ana/condor_2024_base                              # missing jobs
+python3 scripts/run_analysis.py --merge work_ana/condor_2024_base
+
+# 5) plots and yields
+python3 scripts/plot.py --input work_ana/condor_2024_base/merged.coffea --fileset filesets/2024_base.json --log
+```
+
+## Notes
+* NanoAOD content = `produce_nanoaod*.py` of the repository (cmsDriver options and `EXTRA_CFG`: relaxed Muon
+  mediumId, `DispMuon` table, EXO displaced SV tables `DispJetMuon/Vtx/Trk` and `DispJetElectron/Vtx/Trk`,
+  `GenPart_vx/vy/vz` for signal). Only GlobalTag and era are replaced per era. One config per variant / era /
+  signal-or-background; inputs, output, events and threads are set at run time.
+* SV ↔ muon link in the analysis: `DispJetMuonVtx.IVF_muid` is a position in `DispJetMuon`, and `DispJetMuon.idx`
+  is the index in `Muon`. The producer only links PF muons with pT > 5 GeV.
+* Normalisation: weight = genWeight × xsec × lumi / Σ genWeight (Σ over all NanoAOD events processed).
+* Outputs that already exist are never redone; delete a file to redo it. `--test` outputs go to `<variant>_test/`.

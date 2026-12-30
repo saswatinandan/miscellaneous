@@ -1,0 +1,30 @@
+# Framework settings and per-era production settings.
+# Values marked CHECK must be confirmed before a large production (see the README).
+
+settings:
+  xrootd_in: "root://cms-xrd-global.cern.ch/"     # redirector used to read the MiniAOD files listed in DAS
+  eos_xrootd: "root://eoscms.cern.ch/"           # used by batch jobs to write to /eos/cms
+  nano_out_base: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD/FW"   # NanoAOD: <base>/<variant>/<era>/<sample>/
+  # shell line(s) that give a python with coffea, hist, pyyaml (used by the analysis condor jobs)
+  analysis_env: "source $HOME/hnlvenv/bin/activate"
+
+eras:
+  "2024":
+    campaign: "RunIII2024Summer24MiniAODv6"              # processed-dataset prefix of the MiniAOD in DAS
+    conditions: "150X_mcRun3_2024_realistic_v2"          # same as produce_nanoaod.py
+    era: "Run3_2024"                                     # same as produce_nanoaod.py
+    lumi_fb: 109.08                                      # CHECK with the LUM POG recommendation (2024 golden)
+    triggers: ["HLT_IsoMu24"]
+  # 2022 kept for later use (run with a samples_2022.yaml that lists eras 2022 / 2022EE)
+  "2022":
+    campaign: "Run3Summer22MiniAODv4"                    # processed-dataset prefix of the MiniAOD in DAS
+    conditions: "130X_mcRun3_2022_realistic_v5"          # CHECK: GlobalTag for the NANO step
+    era: "Run3,run3_nanoAOD_pre142X"                     # CHECK: cmsDriver --era for MiniAOD made before 14_2_X
+    lumi_fb: 7.9804                                      # CHECK with the LUM POG recommendation (2022 C-D)
+    triggers: ["HLT_IsoMu24"]
+  "2022EE":
+    campaign: "Run3Summer22EEMiniAODv4"
+    conditions: "130X_mcRun3_2022_realistic_postEE_v6"   # CHECK
+    era: "Run3,run3_nanoAOD_pre142X"                     # CHECK
+    lumi_fb: 26.6717                                     # CHECK (2022 E-G)
+    triggers: ["HLT_IsoMu24"]

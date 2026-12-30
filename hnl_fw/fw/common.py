@@ -1,0 +1,129 @@
+"""Shared helpers: configuration, DAS queries, metadata files, small utilities. Standard library + PyYAML only
+(both come with cmsenv, so every script that runs next to CMSSW can import this)."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+FW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))      # .../hnl_fw
+REPO_DIR = os.path.dirname(FW_DIR)                                         # repository root (produce_nanoaod*.py)
+CONFIG_DIR = os.path.join(FW_DIR, "config")
+METADATA_DIR = os.path.join(FW_DIR, "metadata")
+
+
+def load_yaml(path):
+    try:
+        import yaml
+    except ImportError:
+        sys.exit("PyYAML is needed: do cmsenv first, or pip install pyyaml")
+    with open(path) as f:
+        return yaml.safe_load(f)
+
+
+def load_fw_config(path=None):
+    cfg = load_yaml(path or os.path.join(CONFIG_DIR, "fw.yaml"))
+    cfg["eras"] = {str(k): v for k, v in cfg["eras"].items()}               # YAML may read 2022 as an int
+    return cfg
+
+
+def load_samples(path):
+    cfg = load_yaml(path)
+    cfg["eras"] = [str(e) for e in cfg.get("eras", [])]
+    return cfg
+
+
+def tag_of(samples_yaml):
+    """'config/samples_2022.yaml' -> '2022' (used for default metadata/fileset names)."""
+    base = os.path.splitext(os.path.basename(samples_yaml))[0]
+    return base[len("samples_"):] if base.startswith("samples_") else base
+
+
+# ----------------------------------------------------------------------------------------------- DAS
+def das(query):
+    """Run one dasgoclient query, return the output lines (raises RuntimeError on failure)."""
+    exe = shutil.which("dasgoclient")
+    if not exe:
+        raise RuntimeError("dasgoclient not found: do cmsenv (and have a grid proxy: voms-proxy-init -voms cms -rfc)")
+    out = subprocess.run([exe, "-query", query], capture_output=True, text=True)
+    if out.returncode != 0:
+        raise RuntimeError(f"dasgoclient failed for '{query}':\n{out.stderr.strip()}")
+    return [l.strip() for l in out.stdout.splitlines() if l.strip()]
+
+
+def das_datasets(pattern):
+    """Datasets matching a pattern; of names that differ only by the final -vN, the highest N is kept."""
+    names = [l for l in das(f"dataset dataset={pattern}") if l.startswith("/")]
+    best = {}
+    for n in names:
+        m = re.match(r"^(.*)-v(\d+)(/[^/]+)$", n)
+        key, ver = ((m.group(1) + m.group(3)), int(m.group(2))) if m else (n, 0)
+        if key not in best or ver > best[key][0]:
+            best[key] = (ver, n)
+    return sorted(v[1] for v in best.values())
+
+
+def das_files_nevents(dataset):
+    """[(LFN, nevents), ...] for all files of a dataset, sorted by LFN."""
+    files = []
+    for line in das(f"file dataset={dataset} | grep file.name, file.nevents"):
+        parts = line.split()
+        if len(parts) == 2 and parts[0].startswith("/store/") and parts[1].isdigit():
+            files.append((parts[0], int(parts[1])))
+    return sorted(files)
+
+
+# ----------------------------------------------------------------------------------------------- metadata
+def metadata_path(meta_dir, sample, era):
+    return os.path.join(meta_dir, f"{sample}__{era}.json")
+
+
+def read_metadata(meta_dir, only=None, eras=None):
+    """All metadata files of a directory (optionally only samples containing `only`, only some eras)."""
+    if not os.path.isdir(meta_dir):
+        sys.exit(f"no metadata directory {meta_dir}: run scripts/make_metadata.py first")
+    out = []
+    for fn in sorted(os.listdir(meta_dir)):
+        if not fn.endswith(".json"):
+            continue
+        with open(os.path.join(meta_dir, fn)) as f:
+            m = json.load(f)
+        if only and not any(o in m["sample"] for o in only):
+            continue
+        if eras and m["era"] not in eras:
+            continue
+        out.append(m)
+    if not out:
+        sys.exit(f"no metadata selected in {meta_dir}")
+    return out
+
+
+def write_json(path, obj):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.replace(tmp, path)
+
+
+# ----------------------------------------------------------------------------------------------- misc
+def find_proxy(path=None):
+    """Grid proxy: --proxy, else $X509_USER_PROXY, else /tmp/x509up_u<uid>. A copy in ~/private is returned
+    (condor jobs read it from there; /tmp is not visible to them)."""
+    path = path or os.environ.get("X509_USER_PROXY") or f"/tmp/x509up_u{os.getuid()}"
+    if not os.path.exists(path):
+        sys.exit(f"no grid proxy at {path}: run  voms-proxy-init -voms cms -rfc -valid 192:00")
+    private = os.path.expanduser("~/private")
+    os.makedirs(private, exist_ok=True)
+    copy = os.path.join(private, "x509up_hnl_fw")
+    shutil.copy(path, copy)
+    os.chmod(copy, 0o600)
+    return copy
+
+
+def chunks(seq, n):
+    """Split seq into consecutive pieces of length n (n <= 0: one piece)."""
+    if n <= 0:
+        return [list(seq)]
+    return [list(seq[i:i + n]) for i in range(0, len(seq), n)]

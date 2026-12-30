@@ -1,0 +1,49 @@
+# Samples for the 2024 production. One entry = one physics sample; it is looked up in DAS for every era.
+#   das:      DAS dataset pattern; {campaign} is replaced by eras.<era>.campaign from fw.yaml.
+#             Wildcards (*) are allowed: the highest -vN of each dataset is kept, extensions (_ext) are kept too.
+#             Check what a pattern matches with:  python3 scripts/make_metadata.py --list
+#   process:  group used in the plots (ttbar, wjets, dy, qcd, signal)
+#   xsec_pb:  cross section in pb used for the normalisation (null = not set yet: the plots then skip the sample)
+#   exclude:  optional list of strings; datasets containing one of them are dropped
+eras: ["2024"]
+
+samples:
+  # ---- ttbar (same datasets as bkg_datasets.txt): 923.6 pb (NNLO+NNLL, 13.6 TeV) x BR(W->lnu) = 0.3258 -- CHECK
+  TTto2L2Nu:
+    process: ttbar
+    das: "/TTto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: 98.03
+  TTtoLNu2Q:
+    process: ttbar
+    das: "/TTtoLNu2Q_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: 405.75
+  # TTto4Q:
+  #   process: ttbar
+  #   das: "/TTto4Q_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
+  #   xsec_pb: 419.8
+
+  # ---- W + jets (same datasets as bkg_datasets.txt; fill xsec_pb from XSDB or GenXSecAnalyzer)
+  WtoMuNu-2Jets:
+    process: wjets
+    das: "/WtoMuNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: null
+  WtoTauNu-2Jets:
+    process: wjets
+    das: "/WtoTauNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: null
+
+  # ---- Drell-Yan, one sample per lepton flavour (CHECK the 2024 names with --list; fill xsec_pb)
+  DYto2Mu-2Jets_MLL-50:
+    process: dy
+    das: "/DYto2Mu-2Jets*MLL-50*_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: null
+  DYto2Tau-2Jets_MLL-50:
+    process: dy
+    das: "/DYto2Tau-2Jets*MLL-50*_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
+    xsec_pb: null
+
+  # ---- QCD MuEnriched: to be added later (names as in bkg_datasets.txt), e.g.
+  # QCD_PT-15to20_MuEnriched:
+  #   process: qcd
+  #   das: "/QCD_Bin-PT-15to20_Fil-MuEnriched_TuneCP5_13p6TeV_pythia8/{campaign}-*/MINIAODSIM"
+  #   xsec_pb: null
