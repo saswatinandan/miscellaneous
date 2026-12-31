@@ -7,12 +7,12 @@ Needs a python with coffea, hist and pyyaml (NOT the cmsenv python), e.g. once o
 and a grid proxy to read the files with xrootd.
 
 Local, in parallel (--workers processes, one chunk of --chunksize events each):
-    python3 scripts/run_analysis.py --fileset filesets/2024.json --workers 8
-    python3 scripts/run_analysis.py --fileset filesets/2024.json --only TTto2L2Nu --maxchunks 2   # quick test
+    python3 scripts/run_analysis.py --fileset filesets/2024/mumu.json --workers 8
+    python3 scripts/run_analysis.py --fileset filesets/2024/mumu.json --only TTto2L2Nu --maxchunks 2   # quick test
 HTCondor (the fileset is split into jobs of --files-per-job files; each job runs this script with --workers 1):
-    python3 scripts/run_analysis.py --fileset filesets/2024.json --condor --files-per-job 10
-    python3 scripts/run_analysis.py --resubmit work_ana/condor_2024   # jobs that left no output
-    python3 scripts/run_analysis.py --merge work_ana/condor_2024      # when the jobs are done
+    python3 scripts/run_analysis.py --fileset filesets/2024/mumu.json --condor --files-per-job 10
+    python3 scripts/run_analysis.py --resubmit work_ana/condor_2024_mumu   # jobs that left no output
+    python3 scripts/run_analysis.py --merge work_ana/condor_2024_mumu      # when the jobs are done
 Output: a .coffea file (coffea.util.save) with sumw, cutflow and histograms; plot it with scripts/plot.py.
 """
 import argparse
@@ -109,7 +109,9 @@ def print_cutflow(out):
 def submit_condor(args):
     from fw import common
     fileset = load_fileset(args.fileset, args.only)
-    tag = os.path.splitext(os.path.basename(args.fileset))[0]
+    # filesets/2024/mumu.json -> condor_2024_mumu
+    parts = os.path.normpath(os.path.splitext(args.fileset)[0]).split(os.sep)
+    tag = "_".join(parts[-2:]) if len(parts) >= 2 and parts[-2] != "filesets" else parts[-1]
     sub_dir = os.path.abspath(os.path.join(args.work_dir, f"condor_{tag}"))
     parts, outputs, logs = (os.path.join(sub_dir, d) for d in ("parts", "outputs", "logs"))
     if os.path.isdir(parts):

@@ -15,7 +15,7 @@ file name as the MiniAOD, e.g. .../NanoAOD/ZZto4L/0021fe87-5dde-4f84-9bc3-e4bf18
 
 Run on lxplus with a grid proxy (--local also needs cmsenv in a CMSSW >= 16_0_9 area, el8):
     python3 scripts/produce_nano.py --status                                  # done / missing per sample
-    python3 scripts/produce_nano.py --local --test --only TTto2L2Nu --eras 2024   # 1 file, 200 events, here
+    python3 scripts/produce_nano.py --local --test --only TTto2L2Nu             # 1 file, 200 events, here
     python3 scripts/produce_nano.py --local --workers 4 --only DYto2L          # 4 cmsRun at a time, here
     python3 scripts/produce_nano.py --condor                                  # one job per file, all samples
     python3 scripts/produce_nano.py --condor --no-submit                      # only write the submit files
@@ -273,10 +273,12 @@ def submit_condor(todo_by_sample, args, fw, mod):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--metadata", default=common.metadata_file("2024"), help="metadata JSON of step 1")
+    ap.add_argument("--era", default="2024")
+    ap.add_argument("--channel", default="mumu", choices=common.CHANNELS, help="emu = e mu and mu e")
+    ap.add_argument("--metadata", nargs="+", default=None,
+                    help="metadata JSON(s) of step 1 (default: metadata/<era>/<channel>/bkg.json and signal.json)")
     ap.add_argument("--fw-config", default=None, help="default: config/fw.yaml")
     ap.add_argument("--only", nargs="*", default=None, help="only samples whose name contains one of these")
-    ap.add_argument("--eras", nargs="*", default=None)
     ap.add_argument("--signal", action="store_true", help="only the signal samples (MiniAOD on EOS)")
     ap.add_argument("--bkg", action="store_true",
                     help="the background samples (DAS); alone: only background, with --signal / --mass: both")
@@ -308,7 +310,9 @@ def main():
     fw = common.load_fw_config(args.fw_config)
     args.out_base = args.out_base or fw["settings"]["nano_out_base"]
     kind = common.sample_kind(args.signal, args.bkg, args.mass)   # nothing given = signal + background
-    metas = common.read_metadata(args.metadata, args.only, args.eras, args.mass, kind)
+    common.check_era_channel(fw, args.era, args.channel)
+    args.metadata = args.metadata or common.metadata_files(args.era, args.channel)
+    metas = common.read_metadata(args.metadata, args.only, [args.era], args.mass, kind)
     if args.status:
         status(metas, args, fw)
         return

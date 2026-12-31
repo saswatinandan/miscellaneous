@@ -29,16 +29,75 @@ def load_fw_config(path=None):
     return cfg
 
 
+# One directory per era and, inside it, per channel (emu = e mu and mu e):
+#   config/<era>/<channel>/samples.yaml   metadata/<era>/<channel>/{bkg,signal}.json   filesets/<era>/<channel>.json
+CHANNELS = ("mumu", "ee", "emu")
+
+
+def samples_file(era, channel):
+    return os.path.join(CONFIG_DIR, str(era), channel, "samples.yaml")
+
+
+def fileset_file(era, channel):
+    return os.path.join(FW_DIR, "filesets", str(era), f"{channel}.json")
+
+
+def check_era_channel(fw, era, channel):
+    if str(era) not in fw["eras"]:
+        sys.exit(f"era {era} is not defined in fw.yaml (known: {', '.join(fw['eras'])})")
+    if channel not in CHANNELS:
+        sys.exit(f"channel must be one of {', '.join(CHANNELS)}")
+
+
 def load_samples(path):
-    cfg = load_yaml(path)
-    cfg["eras"] = [str(e) for e in cfg.get("eras", [])]
-    return cfg
+    if not os.path.exists(path):
+        sys.exit(f"no samples file {path}: make it (copy config/2024/mumu/samples.yaml and adapt it)")
+    return load_yaml(path)
 
 
-def tag_of(samples_yaml):
-    """'config/samples_2024.yaml' -> '2024' (used for default metadata/fileset names)."""
-    base = os.path.splitext(os.path.basename(samples_yaml))[0]
-    return base[len("samples_"):] if base.startswith("samples_") else base
+# ----------------------------------------------------------------------------------------------- HNL signal
+C_MM_PER_S = 299792458e3
+# Gronau's lifetime formulas (Dirac): tau = A * (M / 1 GeV)^(-p) * |V|^(-2); Majorana: 0.5 x Dirac
+GRONAU = {"e": (4.15e-12, 5.17), "mu": (4.49e-12, 5.19)}
+
+
+def hnl_ctau_mm(mass, v, flavour="mu", hnl_type="majorana"):
+    """c*tau [mm] of the HNL from its mass [GeV] and mixing |V| (not |V|^2), Gronau's formula."""
+    a, p = GRONAU[flavour]
+    tau = a * mass ** (-p) / v ** 2 * (0.5 if hnl_type == "majorana" else 1.0)
+    return tau * C_MM_PER_S
+
+
+def sample_coupling(name):
+    """|V| from a signal sample name (..._V0p001_... -> 0.001); None if there is none."""
+    m = re.search(r"_V-?(\d+(?:p\d+)?(?:e-?\d+)?)(?:_|$)", name)
+    return float(m.group(1).replace("p", ".")) if m else None
+
+
+def sample_flavour(name):
+    """Mixing flavour from a signal sample name (..._mu_... -> mu, ..._e_... -> e); default mu."""
+    m = re.search(r"_(mu|e|tau)_", name)
+    return m.group(1) if m else "mu"
+
+
+def num_tag(x):
+    """Number for a name, 3 significant digits, '.' -> 'p':
+    5.0 -> 5, 2.5 -> 2p5, 0.1594 -> 0p159, 1234 -> 1230, 6.73e9 -> 6p73e9, 1.2e-5 -> 1p2em5."""
+    s = f"{x:.3g}"
+    if "e" in s:
+        mant, exp = s.split("e")
+        if 0 < int(exp) < 6:
+            return str(int(float(s)))
+        s = f"{mant}e{int(exp)}".replace("e-", "em")
+    return s.replace(".", "p")
+
+
+def signal_process(name, hnl_type="majorana"):
+    """Process name of a signal sample: M<mass>_ctau<ctau>mm, e.g. M5_ctau0p159mm; None if mass / |V| not in name."""
+    mass, v = sample_mass(name), sample_coupling(name)
+    if mass is None or v is None:
+        return None
+    return f"M{num_tag(mass)}_ctau{num_tag(hnl_ctau_mm(mass, v, sample_flavour(name), hnl_type))}mm"
 
 
 # ----------------------------------------------------------------------------------------------- DAS
@@ -79,8 +138,13 @@ def das_files_nevents(dataset):
 # One JSON per samples file: metadata/<tag>.json = {"tag", "created", "samples": {"<sample>__<era>": entry}}.
 # An entry holds the DAS dataset names with their event / file counts and the dasgoclient commands, not the
 # file lists: those are asked from DAS when jobs are made (das_file_list) and cached in the work directory.
-def metadata_file(tag):
-    return os.path.join(METADATA_DIR, f"{tag}.json")
+def metadata_file(era, channel, kind):
+    """metadata/<era>/<channel>/bkg.json or .../signal.json"""
+    return os.path.join(METADATA_DIR, str(era), channel, f"{kind}.json")
+
+
+def metadata_files(era, channel):
+    return [metadata_file(era, channel, k) for k in ("bkg", "signal")]
 
 
 def load_metadata_file(path):
@@ -121,13 +185,12 @@ def sample_kind(signal=False, bkg=False, masses=None):
     return None if (want_sig and want_bkg) else "signal" if want_sig else "bkg"
 
 
-def read_metadata(path, only=None, eras=None, masses=None, kind=None):
-    """Entries of a metadata file passing select() (only some samples / eras / signal masses / signal or bkg)."""
-    if not os.path.exists(path):
-        sys.exit(f"no metadata file {path}: run scripts/make_metadata.py first")
-    out = [m for m in load_metadata_file(path)["samples"].values() if select(m, only, eras, masses, kind)]
+def read_metadata(paths, only=None, eras=None, masses=None, kind=None):
+    """Entries of the metadata files passing select(); a file that does not exist is skipped."""
+    out = [m for p in paths if os.path.exists(p)
+           for m in load_metadata_file(p)["samples"].values() if select(m, only, eras, masses, kind)]
     if not out:
-        sys.exit(f"no metadata selected in {path}")
+        sys.exit(f"nothing selected in {' '.join(paths)} (run scripts/make_metadata.py first?)")
     return sorted(out, key=lambda m: (m["sample"], m["era"]))
 
 

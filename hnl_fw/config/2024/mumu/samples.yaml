@@ -1,4 +1,6 @@
-# Background samples for 2024: the processes of the SV analysis note (AN-18-018, Table 8: 2018 samples), mapped
+# mumu channel, era 2024 (config/<era>/<channel>/samples.yaml). Background: electron-only samples (WtoENu,
+# DYto2E) are not used here; ee and emu get their own config/2024/ee, config/2024/emu.
+# Background samples: the processes of the SV analysis note (AN-18-018, Table 8: 2018 samples), mapped
 # to their Run 3 (13.6 TeV) datasets. One entry = one sample with one cross section; it is looked up in DAS per era.
 #   das:       DAS dataset pattern; {campaign} is replaced by eras.<era>.campaign from fw.yaml. "*" allowed; the
 #              highest -vN of each dataset is kept; of main / _extN only the largest (see dataset_choice).
@@ -9,32 +11,12 @@
 #              ones (XSDB / GenXSecAnalyzer) before final results.
 # The Run 3 names marked CHECK are not verified: run  python3 scripts/make_metadata.py --list  and fix the
 # patterns of samples reported as NOTHING in DAS.
-eras: ["2024"]
 # Several datasets for one sample (main, _ext1, _ext2, same settings): "largest" uses only the one with the most
 # events, "all" adds them all. A sample can override this with its own  dataset_choice: all
 dataset_choice: largest
 
-# Signal: private MiniAOD on EOS (not in DAS). Every directory in eos_dir matching dir_glob is one sample; its name is
-# the directory name without `strip`; the HNL mass is read from it (..._M5_V..., ..._M2p5_V... -> 5, 2.5 GeV).
-# make_metadata.py lists the .root files of each directory (and counts the events if PyROOT is there, i.e. after
-# cmsenv); produce_nano.py lists them again when it makes the jobs (kept in work_nano/filelists.json).
-signal:
-  eos_dir: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO"
-  dir_glob: "M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
-  strip: "_Run3Summer24-150X_MiniAODv6"
-  eras: ["2024"]
-  process: signal
-  xsec_pb: null
-  xsec_note: "fill per sample (MadGraph cross section of the gridpack)"
-
 samples:
   # ---- W + jets. Note: WJetsToLNu (MLM, inclusive) 61334.9 pb for l = e, mu, tau together; 2024 has one dataset per flavour -> 1/3 each
-  WtoENu-2Jets:
-    process: wjets
-    das: "/WtoENu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
-    exclude: ["FS_"]
-    xsec_pb: 20445
-    xsec_note: "SV analysis note Table 8 (2018, 13 TeV): WJetsToLNu 61334.9 / 3"
   WtoMuNu-2Jets:
     process: wjets
     das: "/WtoMuNu-2Jets_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
@@ -49,18 +31,6 @@ samples:
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): WJetsToLNu 61334.9 / 3"
 
   # ---- Drell-Yan. Note: DYJetsToLL M-50 6077.22 pb and M-10to50 18610 pb for ll = ee, mumu, tautau; 2024 per flavour -> 1/3 each (names CHECK with --list)
-  DYto2E-2Jets_MLL-50:
-    process: dy
-    das: "/DYto2E-2Jets*MLL-50_*amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
-    exclude: ["FS_"]
-    xsec_pb: 2025.74
-    xsec_note: "SV analysis note Table 8 (2018, 13 TeV): DYJetsToLL M-50 6077.22 / 3"
-  DYto2E-2Jets_MLL-10to50:
-    process: dy
-    das: "/DYto2E-2Jets*MLL-10to50_*amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
-    exclude: ["FS_"]
-    xsec_pb: 6203.33
-    xsec_note: "SV analysis note Table 8 (2018, 13 TeV): DYJetsToLL M-10to50 (MLM) 18610 / 3"
   DYto2Mu-2Jets_MLL-50:
     process: dy
     das: "/DYto2Mu-2Jets*MLL-50_*amcatnloFXFX-pythia8/{campaign}-*/MINIAODSIM"
@@ -87,12 +57,13 @@ samples:
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): DYJetsToLL M-10to50 (MLM) 18610 / 3"
 
   # ---- J/psi -> mu mu (name CHECK with --list)
-  JPsito2Mu_PT-8:
-    process: jpsi
-    das: "/JPsito2Mu*PT-8*/{campaign}-*/MINIAODSIM"
-    exclude: ["FS_"]
-    xsec_pb: 874800
-    xsec_note: "SV analysis note Table 8 (2018, 13 TeV): JpsiToMuMu JpsiPt8"
+  # (not used for now)
+  # JPsito2Mu_PT-8:
+  #   process: jpsi
+  #   das: "/JPsito2Mu*PT-8*/{campaign}-*/MINIAODSIM"
+  #   exclude: ["FS_"]
+  #   xsec_pb: 874800
+  #   xsec_note: "SV analysis note Table 8 (2018, 13 TeV): JpsiToMuMu JpsiPt8"
 
   # ---- ttbar
   TTto2L2Nu:
@@ -114,51 +85,51 @@ samples:
     xsec_pb: 313.9
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): TTToHadronic"
 
-  # ---- single top. s-channel and tW: the note gives one number for top + antitop / both decay modes, 2024 splits them -> xsec to fill
+  # ---- single top (process st). s-channel and tW: the note gives one number for top + antitop / both decay modes, 2024 splits them -> xsec to fill
   TBbartoLplusNuBbar-s-channel:
-    process: singletop
+    process: st
     das: "/TBbartoLplusNuBbar-s-channel-4FS*/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST s-channel leptonDecays 3.68 for top + antitop"
   TbarBtoLminusNuB-s-channel:
-    process: singletop
+    process: st
     das: "/TbarBtoLminusNuB-s-channel-4FS*/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST s-channel leptonDecays 3.68 for top + antitop"
   TBbarQ_t-channel:
-    process: singletop
+    process: st
     das: "/TBbarQ_t-channel_4FS*/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: 136.02
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST t-channel top"
   TbarBQ_t-channel:
-    process: singletop
+    process: st
     das: "/TbarBQ_t-channel_4FS*/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: 80.95
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST t-channel antitop"
   TWminusto2L2Nu:
-    process: singletop
+    process: st
     das: "/TWminusto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST tW (anti)top NoFullyHadronic 35.85 each charge"
   TWminustoLNu2Q:
-    process: singletop
+    process: st
     das: "/TWminustoLNu2Q_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST tW (anti)top NoFullyHadronic 35.85 each charge"
   TbarWplusto2L2Nu:
-    process: singletop
+    process: st
     das: "/TbarWplusto2L2Nu_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ST tW (anti)top NoFullyHadronic 35.85 each charge"
   TbarWplustoLNu2Q:
-    process: singletop
+    process: st
     das: "/TbarWplustoLNu2Q_TuneCP5_13p6TeV_powheg-pythia8/{campaign}-*/MINIAODSIM"
     exclude: ["FS_"]
     xsec_pb: null
@@ -237,12 +208,13 @@ samples:
     xsec_note: "SV analysis note Table 8 (2018, 13 TeV): ZZTo4L"
 
   # ---- V + gamma (2024 may be split in photon-pT bins: then one entry per bin with its own xsec; CHECK with --list)
-  WGtoLNuG:
-    process: vgamma
-    das: "/WGtoLNuG*/{campaign}-*/MINIAODSIM"
-    exclude: ["FS_"]
-    xsec_pb: 585.8
-    xsec_note: "SV analysis note Table 8 (2018, 13 TeV): WGToLNuG 01J"
+  # (not used for now)
+  # WGtoLNuG:
+  #   process: vgamma
+  #   das: "/WGtoLNuG*/{campaign}-*/MINIAODSIM"
+  #   exclude: ["FS_"]
+  #   xsec_pb: 585.8
+  #   xsec_note: "SV analysis note Table 8 (2018, 13 TeV): WGToLNuG 01J"
   ZGto2LG:
     process: vgamma
     das: "/ZGto2LG*/{campaign}-*/MINIAODSIM"
@@ -411,3 +383,14 @@ samples:
   #   xsec_pb: 711.92
   #   xsec_note: "SV analysis note Table 8 (2018, 13 TeV): QCD Pt 250 bcToE"
 
+  # ---- signal: private MiniAOD on EOS ("eos" instead of "das"). A "*" in eos gives one sample per matching directory
+  #      (sample name = directory name without "strip"); "_mu_" = muon mixing -> mumu final state.
+  #      process = M<mass>_ctau<ctau>mm, ctau [mm] from the mass and |V| in the name (Gronau's formula, fw/common.py
+  #      hnl_ctau_mm; hnl_type majorana = 0.5 x the Dirac lifetime). Set "process" to override.
+  HNL_mu:
+    eos: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/MiniAOD/NLO/M-HeavyNeutrino_lljj_M*_V*_mu_NLO_Run3Summer24-150X_MiniAODv6"
+    strip: "_Run3Summer24-150X_MiniAODv6"
+    is_signal: true
+    hnl_type: majorana
+    xsec_pb: null
+    xsec_note: "fill per sample (MadGraph cross section of the gridpack)"

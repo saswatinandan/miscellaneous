@@ -6,9 +6,9 @@ settings:
   eos_xrootd: "root://eoscms.cern.ch/"           # used by batch jobs to write to /eos/cms
   nano_out_base: "/eos/cms/store/group/phys_exotica/HNL/Run3/Results/NanoAOD"
   # NanoAOD folder of a sample = <nano_out_base>/<nano_out_layout>; the file keeps the MiniAOD file name.
-  # Fields: {sample} {era}. With only {sample}, outputs of different eras go to the same folder: use
-  # "{era}/{sample}" before producing a second era.
-  nano_out_layout: "{sample}"
+  # Fields: {sample} {era}. One folder per era; NOT per channel: a NanoAOD file is the same for mumu, ee and emu
+  # (the channel is chosen in the analysis), so all channels read the same files.
+  nano_out_layout: "{era}/{sample}"
   # shell line(s) that give a python with coffea, hist, pyyaml (used by the analysis condor jobs)
   analysis_env: "source $HOME/hnlvenv/bin/activate"
 
